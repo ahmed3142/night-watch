@@ -19,6 +19,10 @@ log = logging.getLogger("nightwatch.sequencer")
 
 DEADLINE_S = 7.2  # answer well inside the grader's 8 s timeout
 MAX_GAP_MS = 5000  # §6.2 says 1500 in every night; never let a config push answers past 8 s
+# §6.2: a late copy arrives at least 4 s after its slot was given up. While the night
+# is busy, an event this far behind a later one is surely such a copy; a merely slow
+# delivery (well under the margin) still gets processed.
+LATE_COPY_MARGIN_S = 2.0
 MISMATCH = (409, {"error": "PAYLOAD_MISMATCH"})
 STALE = (409, {"error": "STALE_SEQ"})
 
@@ -76,8 +80,8 @@ class Sequencer:
             return STALE
         loop = asyncio.get_running_loop()
         now = loop.time()
-        gap = self._gap()
-        if any(q > seq and now - w.arrived >= gap for q, w in self.pending.items()):
+        late = self._gap() + LATE_COPY_MARGIN_S
+        if any(q > seq and now - w.arrived >= late for q, w in self.pending.items()):
             # Its slot timed out while the night was busy on an earlier event:
             # it is given up even though the pump has not got there yet.
             return STALE

@@ -133,10 +133,12 @@ async def test_huge_seq_gives_up_in_one_step():
     assert await sq.submit(transfer(5, ts(23, 1), 10)) == (409, {"error": "STALE_SEQ"})
 
 
-async def test_late_copy_is_stale_while_night_is_busy():
+async def test_late_copy_is_stale_while_night_is_busy(monkeypatch):
     """A missing slot times out one gap after a later event arrived, even when the
     night is still busy on an earlier event (here: a money event waiting for a slow
     compile), so its late copy gets STALE_SEQ, not a fresh answer."""
+    import app.sequencer as sequencer
+    monkeypatch.setattr(sequencer, "LATE_COPY_MARGIN_S", 0.05)
     gate = asyncio.Event()
 
     async def slow(raw):
