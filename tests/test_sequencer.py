@@ -98,6 +98,31 @@ async def test_gap_counts_from_first_waiting_arrival():
     assert sq.given_up == {2}
 
 
+async def test_compile_wait_ends_by_earliest_queued_deadline(monkeypatch):
+    import app.sequencer as sequencer
+    monkeypatch.setattr(sequencer, "DEADLINE_S", 0.6)
+
+    async def never(raw):
+        await asyncio.sleep(60)
+
+    st = start([rule("H")], gap_ms=1000)
+    sq = Sequencer(Session(st, compile_fn=never))
+    assert (await sq.submit(st))[0] == 200
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    times = {}
+
+    async def timed(ev):
+        r = await sq.submit(ev)
+        times[ev["seq"]] = loop.time() - t0
+        return r
+
+    r3, r2 = await asyncio.gather(timed(transfer(3, ts(23, 2), 10)),
+                                  later(0.3, timed(transfer(2, ts(23, 1), 10))))
+    assert r2[0] == r3[0] == 200
+    assert times[3] < 0.75  # seq 3 arrived first; its 0.6 s budget bounds the wait
+
+
 async def test_rush_of_30_concurrent_debits_never_overdraws():
     sq = await new_seq()
     evs = [transfer(i, ts(23, i // 60, ss=i % 60), 4000) for i in range(2, 32)]

@@ -84,7 +84,10 @@ class Sequencer:
                 if seq in self.pending:
                     p = self.pending[seq]
                     try:
-                        status, body = await self.session.process(p.ev, p.deadline)
+                        # Requests queued behind this one may have arrived earlier: a
+                        # compile wait must end by the earliest deadline among them.
+                        deadline = min(q.deadline for q in self.pending.values())
+                        status, body = await self.session.process(p.ev, deadline)
                     except Exception:  # never let one bad event stall the night
                         log.exception("process failed: %s seq %s", self.session.session_id, seq)
                         status, body = 200, _fallback_body(p.ev)
