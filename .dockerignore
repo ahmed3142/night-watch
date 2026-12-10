@@ -1,0 +1,10 @@
+.env
+.env.*
+.venv
+.git
+.claude
+hackathon_materials
+*.zip
+tests
+evals
+docs
