@@ -34,16 +34,30 @@ MISMATCH = (409, {"error": "PAYLOAD_MISMATCH"})
 STALE = (409, {"error": "STALE_SEQ"})
 
 
-_LISTED = {t: frozenset({"session_id", "seq", "type", "ts"} | {f.name for f in fs})
+_ENV = ("session_id", "seq", "type", "ts")
+_LISTED = {t: frozenset(_ENV) | {f.name for f in fs} for t, fs in TYPE_FIELDS.items()}
+# Listed sub-fields of nested objects (customer, counterparty, ...), per type.
+_NESTED = {t: {f.name: frozenset(g.name for g in f.check.fields)
+               for f in fs if getattr(f.check, "fields", None)}
            for t, fs in TYPE_FIELDS.items()}
 
 
 def fingerprint(ev: dict) -> str:
     """Identity of a delivery's payload: the envelope and the fields its type lists.
     received_at is network metadata no pipeline step uses, unlisted fields are
-    ignored (§7.2), and an optional field sent as null is the same as absent."""
-    keep = _LISTED.get(ev.get("type"), frozenset(ev))
-    body = {k: v for k, v in ev.items() if k in keep and v is not None}
+    ignored (§7.2), also inside nested objects, and an optional field sent as null
+    is the same as absent."""
+    typ = ev.get("type")
+    keep = _LISTED.get(typ, frozenset(ev))
+    nested = _NESTED.get(typ, {})
+    body = {}
+    for k, v in ev.items():
+        if k not in keep or v is None:
+            continue
+        sub = nested.get(k)
+        if sub is not None and isinstance(v, dict):
+            v = {kk: vv for kk, vv in v.items() if kk in sub and vv is not None}
+        body[k] = v
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 

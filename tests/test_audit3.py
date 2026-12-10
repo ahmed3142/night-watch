@@ -230,3 +230,46 @@ async def test_console_lock(client, monkeypatch):
 async def test_stats_report_compiler(client):
     j = (await client.get("/api/stats")).json()
     assert {"compiled", "failed", "quota_exhausted"} <= set(j["compiler"])
+
+
+# ---------------------------------------------------------------- seed cache
+
+async def test_seed_cache_compiles_known_texts_without_the_llm(monkeypatch):
+    import json
+    seed = json.load(open(compiler.SEED_PATH, encoding="utf-8"))
+    assert len(seed) >= 49
+    assert compiler.load_seed() == len(seed)
+    calls = []
+
+    async def no_llm(system, user, model):
+        calls.append(1)
+        raise RuntimeError("LLM must not be called")
+
+    monkeypatch.setattr(compiler, "_llm_json", no_llm)
+    text, want = next(iter(seed.items()))
+    res, ok = await compiler.compile_rule_text(text)
+    assert ok and calls == [] and res == compiler.validate_output(want)
+
+
+def test_seed_matches_eval_ground_truth():
+    import json
+    import pathlib
+    seed = json.load(open(compiler.SEED_PATH, encoding="utf-8"))
+    for line in (pathlib.Path(__file__).parent.parent / "evals/compiler_cases.jsonl").read_text().splitlines():
+        if line.strip():
+            c = json.loads(line)
+            got = compiler.validate_output(seed[c["text"]])
+            assert compiler.canonical(got["when"]) == compiler.canonical(c["expected"]["when"]), c["id"]
+
+
+def test_fingerprint_ignores_unlisted_nested_fields():
+    import copy
+    from app.sequencer import fingerprint
+    ev = transfer(2, ts(23, 1), 10)
+    dup = copy.deepcopy(ev)
+    dup["counterparty"]["x_extra"] = "ignored"
+    dup["customer"]["x_note"] = 1
+    assert fingerprint(dup) == fingerprint(ev)
+    changed = copy.deepcopy(ev)
+    changed["counterparty"]["account_id"] = "OTHER-9"
+    assert fingerprint(changed) != fingerprint(ev)
