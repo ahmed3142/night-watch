@@ -5,10 +5,13 @@ A missing fact is always None.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from app.model import EVENT_TYPES, MONEY, MONEY_OUT, HistEvent, dhaka_dt, is_int, parse_date
+
+log = logging.getLogger("nightwatch.facts")
 
 
 @dataclass
@@ -387,7 +390,11 @@ def make_resolver(ev: dict, t: int, history: list[HistEvent], ctx: FactContext) 
             pass
         except TypeError:  # unhashable name
             return None
-        value = _compute(name, ev, t, history, ctx)
+        try:
+            value = _compute(name, ev, t, history, ctx)
+        except Exception:  # a fact that cannot be computed reads as missing
+            log.exception("fact %s failed", name)
+            value = None
         cache[name] = value
         return value
 

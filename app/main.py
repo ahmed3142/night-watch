@@ -8,6 +8,14 @@ import pathlib
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 
+
+class AsciiJSONResponse(JSONResponse):
+    """JSON with every non-ASCII character escaped: the same JSON value, but a lone
+    surrogate echoed from an input string can never fail to encode (a 500)."""
+
+    def render(self, content) -> bytes:
+        return json.dumps(content, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode()
+
 from app.engine import Session
 from app.model import MONEY
 from app.sequencer import Sequencer
@@ -16,7 +24,8 @@ from app.validate import validate_event
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("nightwatch")
 
-app = FastAPI(title="Night Watch", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Night Watch", docs_url=None, redoc_url=None, openapi_url=None,
+              default_response_class=AsciiJSONResponse)
 
 SESSIONS: dict[str, Sequencer] = {}
 
@@ -26,7 +35,7 @@ def _reject_constant(name: str):
 
 
 def err(status: int, code: str) -> JSONResponse:
-    return JSONResponse(status_code=status, content={"error": code})
+    return AsciiJSONResponse(status_code=status, content={"error": code})
 
 
 @app.get("/health")
@@ -57,7 +66,7 @@ async def list_sessions() -> list[dict]:
 async def session_detail(sid: str):
     sq = SESSIONS.get(sid)
     if sq is None:
-        return JSONResponse(status_code=404, content={"error": "UNKNOWN_SESSION"})
+        return AsciiJSONResponse(status_code=404, content={"error": "UNKNOWN_SESSION"})
     return sq.session.snapshot()
 
 
@@ -92,4 +101,4 @@ async def decide(request: Request):
             return err(400, "UNKNOWN_ACCOUNT")
 
     status, body = await seqr.submit(ev)
-    return JSONResponse(status_code=status, content=body)
+    return AsciiJSONResponse(status_code=status, content=body)
