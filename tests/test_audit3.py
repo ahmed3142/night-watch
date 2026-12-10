@@ -30,6 +30,7 @@ def _clean(monkeypatch):
 
 async def test_failed_rules_are_recompiled_and_swapped_in(monkeypatch):
     monkeypatch.setattr(engine, "RETRY_DELAYS_S", (0.05, 0.05, 0.05))
+    monkeypatch.setattr(engine, "RETRY_FOR_S", 0)
     calls = []
 
     async def flaky(raw):
@@ -54,6 +55,7 @@ async def test_failed_rules_are_recompiled_and_swapped_in(monkeypatch):
 
 async def test_recompile_stops_when_night_ends(monkeypatch):
     monkeypatch.setattr(engine, "RETRY_DELAYS_S", (0.05,) * 50)
+    monkeypatch.setattr(engine, "RETRY_FOR_S", 0)
     calls = []
 
     async def always_fails(raw):
@@ -273,3 +275,9 @@ def test_fingerprint_ignores_unlisted_nested_fields():
     changed = copy.deepcopy(ev)
     changed["counterparty"]["account_id"] = "OTHER-9"
     assert fingerprint(changed) != fingerprint(ev)
+
+
+def test_retries_cover_the_whole_night(monkeypatch):
+    delays = list(Session._retry_delays())
+    assert sum(delays) >= engine.RETRY_FOR_S
+    assert max(delays) <= engine.RETRY_EVERY_S

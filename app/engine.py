@@ -19,7 +19,9 @@ SEVERITY = {"APPROVE": 0, "HOLD": 1, "DECLINE": 2}
 # A ruleset with rules that failed to compile (rate limit, outage, no credits) is
 # recompiled in the background on this schedule, and swapped in once it improves,
 # so one bad minute at SESSION_START does not cost the whole night.
-RETRY_DELAYS_S = (2, 4, 8, 15, 30, 30, 60, 60, 120, 120, 300, 300, 300, 300, 300, 300)
+RETRY_DELAYS_S = (2, 4, 8, 15, 30, 30, 60, 60, 120, 120)
+RETRY_EVERY_S = 300      # after the ramp: keep trying until the night ends (credits may
+RETRY_FOR_S = 8 * 3600   # be topped up hours later); a refused call costs nothing
 
 
 @dataclass
@@ -166,8 +168,16 @@ class Session:
         self._retries.add(t)
         t.add_done_callback(self._retries.discard)
 
+    @staticmethod
+    def _retry_delays():
+        yield from RETRY_DELAYS_S
+        total = sum(RETRY_DELAYS_S)
+        while total < RETRY_FOR_S:
+            total += RETRY_EVERY_S
+            yield RETRY_EVERY_S
+
     async def _recompile(self, slot: RulesetSlot) -> None:
-        for delay in RETRY_DELAYS_S:
+        for delay in self._retry_delays():
             await asyncio.sleep(delay)
             if self.ended_at is not None:
                 return
