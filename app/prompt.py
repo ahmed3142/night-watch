@@ -630,21 +630,49 @@ Keywords
     exact keyword.
   * Card payments of the same card: f.card_cnt_5m (5 min), f.card_count_10m (10 min),
     f.card_txn_15m (15 min), f.card_30m (30 min) are counts; f.small_card_10m counts only
-    those of 100 Taka or less; f.card_max_30m (current not counted) and f.card_max_120m
-    (current counted) are the largest amount.
+    those of 100 Taka or less (10 min); f.card_max_30m (current not counted) and
+    f.card_max_120m (current counted) are the largest amount.
   * Failed logins of the same customer: f.failed_25m (25 min) or f.failed_logins_{N}m
     (N = 20, 30, 45, 60). Failed logins of the same device in 30 min: f.dev_fail_30m.
   * Distinct sending accounts to the same payee account: f.senders_15m (15 min, current
     counts), f.cp_senders_30m (30 min, current counts), f.senders_to_cp_60m (60 min,
     current counts), f.payers_60m (60 min, current does NOT count).
+  * MFS cash-outs: count of the same customer in 60 min f.cash_count_60m; count of the
+    same account in 10 min f.cashouts_10m; largest amount of the same account in 45 min
+    f.cash_max_45m; different agents of the same account in 90 min f.agents_90m.
+  * Bill payments of the same account in 20 min: f.bills_20m. Largest earlier transfer of
+    the same account in 60 min: f.tr_max_60m. Sum of the same account's earlier transfers
+    to never-paid-before payees in 90 min: f.out_new_sum_90m. Sum of the same customer's
+    earlier transfers and logins in 60 min: f.cust_amt_60m. Same device in 60 min:
+    f.dev_big_60m (transfers or MFS cash-outs of at least 10000), f.dev_people_60m
+    (different customers, logins or transfers); different devices in the same customer's
+    logins in 60 min: f.devices_60m.
+- WINDOW CHECK. The windows listed above are the ONLY ones defined. Before you use a
+  feature keyword, check that the text's window in minutes, the kind of events and the
+  key (same account / customer / card / device / payee) match that keyword exactly. If
+  no keyword has exactly that window and kind, the leaf's fact is "UNDEFINED". Examples:
+  card payments of the same card in the 20 minutes before -> "UNDEFINED" (card counts
+  exist only for 5, 10, 15, 30); failed logins in the 50 minutes before -> "UNDEFINED";
+  outgoing payments in the 45 minutes before -> "UNDEFINED"; the sum of outgoing payments
+  in the 20 minutes before -> "UNDEFINED".
   * "the customer's SIM was swapped X minutes ago or less" -> f.mins_since_sim_swap lte X.
-  * "a transfer to a payee they have never paid before" -> counterparty.is_new eq true.
-  * "the amount" -> event.amount. "it's a transfer" / "it's an MFS cash-out" said as a
-    condition -> event.type eq "TRANSFER" / "MFS_CASHOUT" (only when said as a condition).
-  * "where it was made is the customer's home city" -> txn.geo_is_home; "the amount as a
-    percentage of the customer's monthly average" -> txn.amount_pct_of_monthly_avg;
-    "the hour on a Dhaka clock" -> txn.hour; "what the customer could still spend" /
-    "the balance" -> account.balance.
+  * "it's a transfer to a payee they have never paid before" -> ONE leaf:
+    counterparty.is_new eq true. "it's a transfer to a payee our analysts have confirmed
+    as a fraudster" -> ONE leaf: counterparty.confirmed_fraud eq true. The words "it's a
+    transfer to ..." there are part of the built-in fact's meaning; do NOT add an
+    event.type leaf for them.
+  * "the amount" -> event.amount. "it's a transfer" / "it's an MFS cash-out" said as its
+    own separate condition -> event.type eq "TRANSFER" / "MFS_CASHOUT".
+  * A place compared with a quoted value ("the place it was made is "Dhaka"", "is
+    something other than "Dhaka"") -> event.geo with that value. Only "whether the place
+    is exactly the customer's home city" -> txn.geo_is_home (a boolean). "The customer's
+    home city is "X"" -> event.customer.home_geo.
+  * "the amount as a percentage of the customer's monthly average" ->
+    txn.amount_pct_of_monthly_avg; "the hour on a Dhaka clock" -> txn.hour; "what the
+    customer could still spend" / "the balance" -> account.balance.
+  * Memo of the latest earlier event: of the same account's transfers only ->
+    f.last_memo; of its transfers or MFS cash-outs -> f.last_out_memo. The memo of this
+    event -> event.memo.
 - If the text names something the table does not define (a risk score, a trust score, a
   window the table lacks such as failed logins in the 50 minutes before or outgoing
   payments in the 45 minutes before, a count or sum the table doesn't have), use the fact
@@ -691,6 +719,8 @@ Grouping
   by "and" -> {"all": [...]}. "either A or B", "any one of these: ..." -> {"any": [...]}.
   Keep the nesting exactly as said; do not flatten or regroup, do not merge leaves.
 - A single condition is a bare leaf: do not wrap it in all/any.
+- Keep conditions that are always true or never true (empty lists, empty groups) exactly
+  as said. Never simplify, drop, or rewrite a condition, even if it looks redundant.
 - Every part of the condition is said; add NOTHING that is not said (no event.type check,
   no amount check, no extra guard), and drop nothing.
 
