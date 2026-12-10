@@ -63,7 +63,12 @@ async def run_case(case, model, samples, sem):
 
 async def run_model(cases, model, samples, concurrency):
     sem = asyncio.Semaphore(concurrency)
-    return await asyncio.gather(*(run_case(c, model, samples, sem) for c in cases))
+    try:
+        return await asyncio.gather(*(run_case(c, model, samples, sem) for c in cases))
+    finally:
+        if compiler._client is not None:
+            await compiler._client.close()
+            compiler._client = None
 
 
 def main():
