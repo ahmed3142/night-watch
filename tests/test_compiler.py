@@ -184,6 +184,16 @@ async def test_samples_majority(monkeypatch):
     assert rs.rules[0].when == b["when"]
 
 
+async def test_unknown_fact_becomes_undefined(monkeypatch):
+    _stub(monkeypatch, [{"when": {"all": [{"fact": "f.failed_logins_50m", "op": "gte", "value": 3},
+                                          {"fact": "event.customer.home_geo", "op": "eq", "value": "Dhaka"},
+                                          {"fact": "f.out_count_10m", "op": "gte", "value": 1}]},
+                         "decision": "HOLD", "reason": "NONE", "freeze": False, "stop": False}])
+    rs = await compile_ruleset(_ruleset(("hold it with no fraud reason and keep checking the rest", True)))
+    assert [leaf["fact"] for leaf in rs.rules[0].when["all"]] == [
+        "UNDEFINED", "event.customer.home_geo", "f.out_count_10m"]
+
+
 def test_canonical_sorts_children():
     x = {"all": [{"fact": "b", "op": "eq", "value": 1}, {"any": [{"fact": "d", "op": "eq", "value": 1},
                                                                   {"fact": "c", "op": "eq", "value": 1}]}]}

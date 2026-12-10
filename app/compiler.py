@@ -25,6 +25,31 @@ NUMERIC_OPS = frozenset({"gt", "gte", "lt", "lte"})
 LIST_OPS = frozenset({"in", "not_in", "contains_any"})
 NEVER = {"fact": "UNDEFINED", "op": "eq", "value": 0}
 
+BUILTIN_FACTS = frozenset({
+    "account.balance", "txn.hour", "txn.geo_is_home", "txn.amount_pct_of_monthly_avg",
+    "counterparty.is_new", "counterparty.first_seen_days", "counterparty.confirmed_fraud",
+    "counterparty.mins_since_beneficiary_add",
+})
+FEATURES = frozenset({
+    "f.agents_90m", "f.bills_20m", "f.card_30m", "f.card_cnt_5m", "f.card_count_10m",
+    "f.card_max_120m", "f.card_max_30m", "f.card_txn_15m", "f.cash_count_60m", "f.cash_max_45m",
+    "f.cashouts_10m", "f.cp_senders_30m", "f.cust_amt_60m", "f.dev_big_60m", "f.dev_fail_30m",
+    "f.dev_people_60m", "f.devices_60m", "f.failed_25m",
+    *(f"f.failed_logins_{n}m" for n in (20, 30, 45, 60)),
+    "f.last_memo", "f.last_out_memo", "f.last_reset_method", "f.mins_since_device_change",
+    "f.mins_since_fail", "f.mins_since_login", "f.mins_since_out", "f.mins_since_reset",
+    "f.mins_since_sim_swap", "f.new_device", "f.out_cnt_60m",
+    *(f"f.out_count_{n}m" for n in (10, 15, 20, 25, 30)),
+    "f.out_new_sum_90m", "f.out_sum_30m_inc",
+    *(f"f.out_sum_{n}m" for n in (15, 30, 60, 90)),
+    "f.payers_60m", "f.senders_15m", "f.senders_to_cp_60m", "f.small_card_10m", "f.tr_max_60m",
+})
+_EVENT_PATH_RE = re.compile(r"^event(\.[A-Za-z_][A-Za-z0-9_]*)+$")
+
+
+def known_fact(name: str) -> bool:
+    return name in BUILTIN_FACTS or name in FEATURES or bool(_EVENT_PATH_RE.match(name))
+
 LLM_TIMEOUT = 6.0      # one call
 RULE_BUDGET = 6.5      # whole compile of one rule (samples + retry)
 MIN_RETRY_TIME = 1.0   # don't start a retry with less than this left
@@ -155,6 +180,11 @@ def validate_condition(c, depth: int = 1) -> dict:
         raise ValueError("fact must be a non-empty string")
     if op not in OPS:
         raise ValueError(f"unknown op {op!r}; allowed: {sorted(OPS)}")
+    if fact != "UNDEFINED" and not known_fact(fact):
+        # Not a keyword of the table (e.g. an invented f.failed_logins_50m): it reads as
+        # missing either way; name it UNDEFINED so it is never reported as a fact.
+        log.info("fact %r is not in the keyword table; using UNDEFINED", fact)
+        fact = "UNDEFINED"
     if op == "is_missing":
         return {"fact": fact, "op": op, "value": None}
     if "value" not in keys:
