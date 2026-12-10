@@ -195,3 +195,103 @@ def test_undefined_names_missing():
     assert r("f.risk_score") is None
     assert r("f.failed_logins_50m") is None
     assert r("f.out_count_60m") is None
+
+
+# ---------------------------------------------------------------- Night 0
+
+def test_night0_seq6():
+    deliveries = json.loads(FIXTURE.read_text())["deliveries"]
+    events = {d["event"]["seq"]: d["event"] for d in deliveries}
+    history = [events[s] for s in range(1, 6)]
+    r = R(events[6], history, avail=80000)
+    assert r("f.mins_since_sim_swap") == 15
+    assert r("counterparty.is_new") is True
+    assert r("f.out_count_10m") == 0
+    assert r("f.failed_logins_45m") == 2
+    assert r("account.balance") == 80000
+    assert r("txn.hour") == 23
+
+
+# ---------------------------------------------------------------- counts
+
+def test_window_edges():
+    cur = transfer(m=45)
+    assert R(cur, [login(m=0)])("f.failed_logins_45m") == 1          # exactly 45:00 before
+    assert R(cur, [login(m=0, s=-1)])("f.failed_logins_45m") == 0    # 45:01 before
+    assert R(cur, [login(m=45)])("f.failed_logins_45m") == 1         # same second: t is included
+
+
+def test_failed_login_filters_and_keys():
+    hist = [login(m=-1, success=False), login(m=-2, success=True), login(m=-3, success=None),
+            login(m=-4, success=0), login(m=-5, success=False, cid="C-2"),
+            login(m=-24, s=-59, success=False)]
+    r = R(transfer(), hist)
+    assert r("f.failed_logins_20m") == 1
+    assert r("f.failed_25m") == 2
+    assert r("f.failed_logins_30m") == 2
+    assert r("f.failed_logins_60m") == 2
+
+
+def test_dev_fail_30m_keyed_by_device():
+    hist = [login(m=-1, device="D-1"), login(m=-2, device="D-1", cid="C-2"),
+            login(m=-3, device="D-9"), login(m=-4, device="D-1", success=True)]
+    assert R(transfer(device="D-1"), hist)("f.dev_fail_30m") == 2
+
+
+def test_out_counts():
+    hist = [transfer(m=-1), cashout(m=-2), card(m=-3), bill(m=-4),
+            transfer(m=-5, account="A-2"), login(m=-6), transfer(m=-20), transfer(m=-61)]
+    r = R(bill(), hist)
+    assert r("f.out_count_10m") == 4
+    assert r("f.out_count_15m") == 4
+    assert r("f.out_count_20m") == 5
+    assert r("f.out_count_25m") == 5
+    assert r("f.out_count_30m") == 5
+    assert r("f.out_cnt_60m") == 5
+    assert r("f.out_count_60m") is None                 # window not defined
+
+
+def test_card_counts_keyed_by_card():
+    hist = [card(m=-1, card_id="K-1"), card(m=-4, card_id="K-1"), card(m=-9, card_id="K-1"),
+            card(m=-14, card_id="K-1"), card(m=-29, card_id="K-1"), card(m=-2, card_id="K-2"),
+            transfer(m=-1)]
+    r = R(card(card_id="K-1"), hist)
+    assert r("f.card_cnt_5m") == 2
+    assert r("f.card_count_10m") == 3
+    assert r("f.card_txn_15m") == 4
+    assert r("f.card_30m") == 5
+
+
+def test_cashout_and_bill_counts():
+    hist = [cashout(m=-1), cashout(m=-11), cashout(m=-2, account="A-2", cid="C-1"),
+            bill(m=-5), bill(m=-21), cashout(m=-3, account="A-3", cid="C-3")]
+    r = R(cashout(), hist)
+    assert r("f.cashouts_10m") == 1                     # account key
+    assert r("f.cash_count_60m") == 3                   # customer key
+    assert r("f.bills_20m") == 1
+
+
+def test_thresholds():
+    hist = [transfer(m=-1, amount=10000), transfer(m=-2, amount=9999),
+            cashout(m=-3, amount=20000, device_id="D-1")]
+    assert R(transfer(), hist)("f.dev_big_60m") == 2
+    hist = [card(m=-1, amount=100), card(m=-2, amount=101), card(m=-3, amount=1)]
+    assert R(card(), hist)("f.small_card_10m") == 2
+
+
+def test_key_missing():
+    assert R(transfer(), [card(m=-1)])("f.card_30m") is None
+    assert R(cashout(), [transfer(m=-1, amount=50000)])("f.dev_big_60m") is None
+    # a prior MFS_CASHOUT carries no device_id, so it never counts
+    assert R(transfer(), [cashout(m=-1, amount=50000)])("f.dev_big_60m") == 0
+    assert R(card(), [login(m=-1)])("f.dev_fail_30m") is None
+    nulled = transfer()
+    nulled["device_id"] = None
+    assert R(nulled, [transfer(m=-1, amount=50000)])("f.dev_big_60m") is None
+
+
+def test_empty_counts_are_zero():
+    r = R(transfer())
+    assert r("f.out_count_10m") == 0
+    assert r("f.failed_logins_45m") == 0
+    assert r("f.dev_big_60m") == 0

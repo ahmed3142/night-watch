@@ -128,6 +128,121 @@ BUILTINS: dict[str, Callable[[dict, int, list[HistEvent], FactContext], Any]] = 
 }
 
 
+# ---------------------------------------------------------------- features
+#
+# One declarative table (keyword table "Features") and one generic function.
+# §1.6: a past event counts only if it has the same value as the current event at the
+# key; if the current event has no value there the feature is missing; a past event
+# with no value there never counts. Window W: past ts in [t - W*60, t].
+
+KEY_PATHS: dict[str, tuple[str, ...]] = {
+    "account": ("account_id",),
+    "customer": ("customer", "id"),
+    "card": ("card_id",),
+    "device": ("device_id",),
+    "payee": ("counterparty", "account_id"),
+}
+
+# Kinds with a window; the rest ("latest", "mins_since") look at the latest earlier event.
+ZERO_WHEN_EMPTY = frozenset({"count"})
+
+
+@dataclass(frozen=True)
+class FeatureSpec:
+    kind: str                                  # count | mins_since
+    types: frozenset[str]
+    key: str                                   # a KEY_PATHS name
+    window: int | None = None                  # minutes; None for mins_since
+    include_current: bool = False
+    filter: Callable[[dict], bool] | None = None
+
+
+def _types(*names: str) -> frozenset[str]:
+    return frozenset(names)
+
+
+def _failed(e: dict) -> bool:
+    return e.get("success") is False
+
+
+def _succeeded(e: dict) -> bool:
+    return e.get("success") is True
+
+
+def _amount_at_least_10000(e: dict) -> bool:
+    a = e.get("amount")
+    return is_int(a) and a >= 10000
+
+
+def _amount_at_most_100(e: dict) -> bool:
+    a = e.get("amount")
+    return is_int(a) and a <= 100
+
+
+OUT4 = MONEY_OUT  # TRANSFER, MFS_CASHOUT, CARD_TXN, BILL_PAY
+LOGIN = _types("LOGIN")
+CARD = _types("CARD_TXN")
+CASHOUT = _types("MFS_CASHOUT")
+
+
+def _count(types, key, window, **kw) -> FeatureSpec:
+    return FeatureSpec("count", types, key, window, **kw)
+
+
+def _mins_since(types, key, **kw) -> FeatureSpec:
+    return FeatureSpec("mins_since", types, key, None, **kw)
+
+
+FEATURES: dict[str, FeatureSpec] = {
+    "f.bills_20m": _count(_types("BILL_PAY"), "account", 20),
+    "f.card_30m": _count(CARD, "card", 30),
+    "f.card_cnt_5m": _count(CARD, "card", 5),
+    "f.card_count_10m": _count(CARD, "card", 10),
+    "f.card_txn_15m": _count(CARD, "card", 15),
+    "f.cash_count_60m": _count(CASHOUT, "customer", 60),
+    "f.cashouts_10m": _count(CASHOUT, "account", 10),
+    "f.dev_big_60m": _count(_types("TRANSFER", "MFS_CASHOUT"), "device", 60,
+                            filter=_amount_at_least_10000),
+    "f.dev_fail_30m": _count(LOGIN, "device", 30, filter=_failed),
+    "f.failed_25m": _count(LOGIN, "customer", 25, filter=_failed),
+    **{f"f.failed_logins_{n}m": _count(LOGIN, "customer", n, filter=_failed)
+       for n in (20, 30, 45, 60)},
+    "f.mins_since_device_change": _mins_since(_types("DEVICE_CHANGE"), "customer"),
+    "f.mins_since_fail": _mins_since(LOGIN, "customer", filter=_failed),
+    "f.mins_since_login": _mins_since(LOGIN, "customer", filter=_succeeded),
+    "f.mins_since_out": _mins_since(OUT4, "account"),
+    "f.mins_since_reset": _mins_since(_types("PASSWORD_RESET"), "customer"),
+    "f.mins_since_sim_swap": _mins_since(_types("SIM_SWAP"), "customer"),
+    "f.out_cnt_60m": _count(OUT4, "account", 60),
+    **{f"f.out_count_{n}m": _count(OUT4, "account", n) for n in (10, 15, 20, 25, 30)},
+    "f.small_card_10m": _count(CARD, "card", 10, filter=_amount_at_most_100),
+}
+
+
+def _feature(spec: FeatureSpec, ev: dict, t: int, history: list[HistEvent]) -> Any:
+    key_path = KEY_PATHS[spec.key]
+    key_value = _get(ev, key_path)
+    if key_value is None:
+        return None
+
+    def qualifies(e: dict) -> bool:
+        return (e.get("type") in spec.types
+                and _same(_get(e, key_path), key_value)
+                and (spec.filter is None or spec.filter(e)))
+
+    if spec.window is None:  # the latest earlier matching event
+        for h in reversed(history):
+            if qualifies(h.ev):
+                return _floor_mins(t, h.t)
+        return None
+
+    lo = t - spec.window * 60
+    pool = [h.ev for h in history if lo <= h.t <= t and qualifies(h.ev)]
+    if spec.include_current and qualifies(ev):
+        pool.append(ev)
+    return len(pool)
+
+
 # ---------------------------------------------------------------- resolver
 
 def _event_field(ev: dict, name: str) -> Any:
@@ -145,6 +260,9 @@ def _compute(name: Any, ev: dict, t: int, history: list[HistEvent], ctx: FactCon
     builtin = BUILTINS.get(name)
     if builtin is not None:
         return builtin(ev, t, history, ctx)
+    spec = FEATURES.get(name)
+    if spec is not None:
+        return _feature(spec, ev, t, history)
     return None
 
 
