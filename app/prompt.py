@@ -673,6 +673,9 @@ Keywords
   * Memo of the latest earlier event: of the same account's transfers only ->
     f.last_memo; of its transfers or MFS cash-outs -> f.last_out_memo. The memo of this
     event -> event.memo.
+  * "the date this customer first paid this payee" -> event.counterparty.first_seen (the
+    date field itself); "how many days ago the customer first paid this payee" / "first
+    paid this payee N days ago" -> counterparty.first_seen_days.
 - If the text names something the table does not define (a risk score, a trust score, a
   window the table lacks such as failed logins in the 50 minutes before or outgoing
   payments in the 45 minutes before, a count or sum the table doesn't have), use the fact
@@ -702,7 +705,8 @@ Operators
   "more than X" -> gt. "less than X" -> lt. "is" / "equals" / "is exactly" -> eq.
 - "is one of" -> in. "is none of" -> not_in (also for a one-element list).
 - "contains any of these, ignoring case: ..." -> contains_any with the list of strings.
-- "is missing or null" -> is_missing with "value": null.
+- "is missing or null" -> is_missing with "value": null. But "equals null" / "is null"
+  (without "missing or") -> eq with "value": null; "is not equal to null" -> neq null.
 - "is not equal to" / "is something other than" -> neq. Never write neq as not(eq), and
   never write not_in as not(in).
 - "it is not the case that ..." -> {"not": ...} over exactly the whole group it covers
