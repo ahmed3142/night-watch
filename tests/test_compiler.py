@@ -200,3 +200,42 @@ def test_canonical_sorts_children():
     y = {"all": [{"any": [{"fact": "c", "op": "eq", "value": 1}, {"fact": "d", "op": "eq", "value": 1}]},
                  {"fact": "b", "op": "eq", "value": 1}]}
     assert compiler.canonical(x) == compiler.canonical(y)
+
+
+GOOD_OUT = {"when": ATO02_WHEN, "decision": "DECLINE", "reason": "ACCOUNT_TAKEOVER", "freeze": True, "stop": True}
+
+
+async def test_slow_call_is_hedged(monkeypatch):
+    monkeypatch.setattr(compiler, "HEDGE_AFTER", 0.05)
+    calls = []
+
+    async def fake(system, user, model):
+        calls.append(user)
+        if len(calls) == 1:
+            await asyncio.sleep(30)  # the first call hangs in the tail
+        return GOOD_OUT
+
+    monkeypatch.setattr(compiler, "_llm_json", fake)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    res, ok = await compiler.compile_rule_text(R1_ATO02, use_cache=False)
+    assert ok and res["when"] == ATO02_WHEN
+    assert len(calls) == 2 and loop.time() - t0 < 1.0
+
+
+async def test_transient_error_retried_with_original_message(monkeypatch):
+    class RateLimitError(Exception):
+        pass
+
+    calls = []
+
+    async def fake(system, user, model):
+        calls.append(user)
+        if len(calls) == 1:
+            raise RateLimitError("429")
+        return GOOD_OUT
+
+    monkeypatch.setattr(compiler, "_llm_json", fake)
+    res, ok = await compiler.compile_rule_text(R1_ATO02, use_cache=False)
+    assert ok and res["when"] == ATO02_WHEN
+    assert len(calls) == 2 and calls[1] == calls[0]  # resent as is, not as a "correction"
