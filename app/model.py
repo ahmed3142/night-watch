@@ -72,6 +72,7 @@ class CompiledRuleset:
     default_decision: str
     default_reason: str
     rules: tuple[CompiledRule, ...]
+    failed: int = 0  # enabled rules that fell back to never-match; retried in the background
 
 
 @dataclass(frozen=True)
