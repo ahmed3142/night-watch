@@ -90,6 +90,7 @@ def block(fields: tuple[Field, ...]) -> Check:
         if not isinstance(v, dict):
             return INVALID
         return check_fields(v, fields)
+    check.fields = fields  # the listed sub-fields, for the duplicate fingerprint
     return check
 
 

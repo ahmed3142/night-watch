@@ -57,6 +57,14 @@ MIN_RETRY_TIME = 1.0   # don't start a retry with less than this left
 HEDGE_AFTER = 2.5      # about p95 of one call in the live evals: past it, send a second copy
 TRANSIENT_ERRORS = frozenset({"RateLimitError", "APIConnectionError", "APITimeoutError",
                               "InternalServerError"})
+# Cost guards (the endpoint is public, so a stranger's traffic must not drain the key):
+MAX_LLM_CONCURRENCY = int(os.environ.get("NW_LLM_CONCURRENCY", "16"))
+MAX_RULES = 64          # rules compiled per ruleset; the rest never match
+MAX_TEXT_CHARS = 4000   # longer rule texts are not sent to the model
+NO_HEDGE_AFTER_429_S = 60.0
+# Counters for /api/stats, so a failing compiler is visible instead of silent.
+COMPILE_STATS = {"compiled": 0, "failed": 0, "rate_limited": 0, "quota_exhausted": 0,
+                 "last_error": None, "last_error_at": None}
 
 DEFAULT_MODEL = "gpt-4.1"
 _REASONING_PREFIXES = ("gpt-5", "o1", "o3", "o4")
@@ -65,6 +73,45 @@ _REASONING_PREFIXES = ("gpt-5", "o1", "o3", "o4")
 
 _client = None
 _rejected_params: dict[str, set[str]] = {}
+_sems: dict[int, asyncio.Semaphore] = {}
+_last_429 = -1e9
+
+
+def _sem() -> asyncio.Semaphore:
+    """One global cap on concurrent LLM calls (per event loop, so tests stay isolated)."""
+    loop = asyncio.get_running_loop()
+    s = _sems.get(id(loop))
+    if s is None:
+        _sems.clear()
+        s = _sems[id(loop)] = asyncio.Semaphore(MAX_LLM_CONCURRENCY)
+    return s
+
+
+def _note_error(e: BaseException) -> None:
+    import time
+    global _last_429
+    name = type(e).__name__
+    msg = str(e)
+    if name == "RateLimitError":
+        _last_429 = time.monotonic()
+        if _is_quota(e):
+            COMPILE_STATS["quota_exhausted"] += 1
+        else:
+            COMPILE_STATS["rate_limited"] += 1
+    COMPILE_STATS["last_error"] = f"{name}: {msg}"[:200]
+    COMPILE_STATS["last_error_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _is_quota(e: BaseException) -> bool:
+    """Out of credits / quota: retrying the same call cannot help."""
+    m = str(e).lower()
+    return type(e).__name__ == "RateLimitError" and (
+        "insufficient_quota" in m or "credits" in m or "quota" in m or "billing" in m)
+
+
+def _recent_429() -> bool:
+    import time
+    return time.monotonic() - _last_429 < NO_HEDGE_AFTER_429_S
 
 
 def _get_client():
@@ -95,7 +142,8 @@ async def _llm_json(system: str, user: str, model: str) -> dict:
         kwargs.pop(p, None)
     client = _get_client()
     try:
-        resp = await client.chat.completions.create(**kwargs)
+        async with _sem():
+            resp = await client.chat.completions.create(**kwargs)
     except openai.BadRequestError as e:
         # Some models reject temperature / reasoning_effort: drop it once and remember.
         msg = str(e)
@@ -106,7 +154,8 @@ async def _llm_json(system: str, user: str, model: str) -> dict:
         log.warning("model %s rejected %s; retrying without", name, dropped)
         for p in dropped:
             kwargs.pop(p)
-        resp = await client.chat.completions.create(**kwargs)
+        async with _sem():
+            resp = await client.chat.completions.create(**kwargs)
     content = resp.choices[0].message.content or ""
     out = json.loads(content)
     if not isinstance(out, dict):
@@ -122,6 +171,7 @@ _DECISION_RES = {
     "HOLD": re.compile(r"\b(?:hold|holds|holding|held)\b"),
     "DECLINE": re.compile(r"\bdeclin"),
 }
+_FREEZE_RE = re.compile(r"\bfreez(?:e|es|ing)\b")
 _REASON_PHRASES = {
     "account takeover": "ACCOUNT_TAKEOVER",
     "mule activity": "MULE_ACTIVITY",
@@ -145,7 +195,7 @@ def outcome_from_text(text: str) -> dict:
     return {
         "decision": decisions[0] if len(decisions) == 1 else None,
         "reason": next(iter(reasons)) if len(reasons) == 1 else None,
-        "freeze": "freez" in t,
+        "freeze": bool(_FREEZE_RE.search(t)),
         "stop": stop_true if stop_true != stop_false else None,
     }
 
@@ -254,6 +304,32 @@ def canonical_key(res: dict) -> str:
 
 _cache: dict[str, dict] = {}
 _inflight: dict[str, asyncio.Future] = {}
+SEED_PATH = os.path.join(os.path.dirname(__file__), "seed_cache.json")
+
+
+def load_seed(path: str = SEED_PATH) -> int:
+    """Pre-fill the cache with known-good compilations (tools/build_seed_cache.py), so
+    known rule texts need no LLM call: instant, and immune to an outage or a restart."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            seed = json.load(f)
+    except FileNotFoundError:
+        return 0
+    except Exception:
+        log.exception("seed cache unreadable; continuing without it")
+        return 0
+    n = 0
+    for text, out in seed.items():
+        try:
+            _cache.setdefault(text, validate_output(out))
+            n += 1
+        except Exception:
+            log.warning("seed entry rejected for %r", text[:80])
+    return n
+
+
+if os.environ.get("NW_SEED_CACHE", "1") != "0":
+    log.info("seed cache: %d rules", load_seed())
 
 
 def _model() -> str:
@@ -297,6 +373,8 @@ async def _hedged_call(msg: str, model: str, timeout: float) -> dict:
                 if hedged:
                     raise asyncio.TimeoutError
                 hedged = True
+                if _recent_429():  # rate-limited lately: a duplicate call only adds load
+                    continue
                 log.info("compile call slow; sending a hedge")
                 tasks.append(asyncio.ensure_future(_llm_json(SYSTEM_PROMPT, msg, model)))
         raise last_exc if last_exc else asyncio.TimeoutError()
@@ -325,6 +403,10 @@ async def _one_sample(text: str, model: str, deadline: float) -> dict | None:
             log.warning("compile timed out (attempt %d) for %r", attempt + 1, text[:80])
             break
         except Exception as e:  # API error, bad JSON, bad shape
+            _note_error(e)
+            if _is_quota(e):
+                log.error("LLM quota exhausted: %s", str(e)[:200])
+                break
             if type(e).__name__ in TRANSIENT_ERRORS:
                 pause = min(0.25 * 2 ** attempt + random.uniform(0, 0.25),
                             max(0.0, deadline - loop.time() - MIN_RETRY_TIME))
@@ -410,14 +492,20 @@ async def compile_rule_text(text: str, model: str | None = None, samples: int | 
 
 
 async def _compile_uncached(text: str, model: str, samples: int) -> tuple[dict, bool]:
+    if len(text) > MAX_TEXT_CHARS:
+        log.error("rule text is %d chars (cap %d); it will never match", len(text), MAX_TEXT_CHARS)
+        COMPILE_STATS["failed"] += 1
+        return _fallback(text), False
     try:
         res = await _translate(text, model, samples)
     except Exception:
         log.exception("compile crashed for %r", text[:80])
         res = None
     if res is None:
+        COMPILE_STATS["failed"] += 1
         log.error("rule could not be compiled; it will never match: %r", text[:120])
         return _fallback(text), False
+    COMPILE_STATS["compiled"] += 1
     return _apply_outcome(text, res), True
 
 
@@ -433,15 +521,23 @@ async def compile_ruleset(ruleset: dict) -> CompiledRuleset:
         dr = default.get("reason") or dr
         rules = [r for r in (ruleset.get("rules") or []) if isinstance(r, dict)]
         live = [r for r in rules if r.get("enabled") is not False and isinstance(r.get("text"), str)]
-        results = await asyncio.gather(*(compile_rule_text(r["text"]) for r in live),
+        if len(live) > MAX_RULES:
+            log.error("ruleset has %d enabled rules; compiling the first %d", len(live), MAX_RULES)
+        sent = live[:MAX_RULES]
+        results = await asyncio.gather(*(compile_rule_text(r["text"]) for r in sent),
                                        return_exceptions=True)
         by_id = {}
-        for r, out in zip(live, results):
+        failed = 0
+        for r, out in zip(sent, results):
             if isinstance(out, BaseException):
                 log.error("compile failed for rule %s: %r", r.get("id"), out)
                 by_id[id(r)] = _fallback(r["text"])
+                failed += 1
             else:
                 by_id[id(r)] = out[0]
+                failed += 0 if out[1] else 1
+        for r in live[MAX_RULES:]:
+            by_id[id(r)] = _fallback(r["text"])
         compiled = []
         for r in rules:
             if id(r) in by_id:
@@ -458,7 +554,8 @@ async def compile_ruleset(ruleset: dict) -> CompiledRuleset:
                 freeze=bool(res["freeze"]),
                 stop=bool(res["stop"]),
             ))
-        return CompiledRuleset(version=version, default_decision=dd, default_reason=dr, rules=tuple(compiled))
+        return CompiledRuleset(version=version, default_decision=dd, default_reason=dr,
+                               rules=tuple(compiled), failed=failed)
     except Exception:
         log.exception("compile_ruleset crashed")
         return CompiledRuleset(version=version, default_decision=dd, default_reason=dr, rules=())

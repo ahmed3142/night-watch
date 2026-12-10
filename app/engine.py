@@ -16,6 +16,10 @@ log = logging.getLogger("nightwatch.engine")
 
 CompileFn = Callable[[dict], Awaitable[CompiledRuleset]]
 SEVERITY = {"APPROVE": 0, "HOLD": 1, "DECLINE": 2}
+# A ruleset with rules that failed to compile (rate limit, outage, no credits) is
+# recompiled in the background on this schedule, and swapped in once it improves,
+# so one bad minute at SESSION_START does not cost the whole night.
+RETRY_DELAYS_S = (2, 4, 8, 15, 30, 30, 60, 60, 120, 120, 300, 300, 300, 300, 300, 300)
 
 
 @dataclass
@@ -115,6 +119,7 @@ class Session:
         self._prefetched: dict[int, asyncio.Task] = {}
         self.ended_at: float | None = None  # loop time of SESSION_END, for eviction
         self._compile_fn = compile_fn or _default_compile_fn()
+        self._retries: set[asyncio.Task] = set()  # strong references to recompile tasks
         self._install_ruleset(start_event["seq"], cfg["rules"], fallback=_default_only(cfg["rules"]))
 
     # ---------------------------------------------------------------- rules
@@ -150,6 +155,37 @@ class Session:
             return
         slot.compiled = task.result()
         slot.fact_names = _fact_names(slot.compiled)
+        if getattr(slot.compiled, "failed", 0):
+            self._schedule_recompile(slot)
+
+    def _schedule_recompile(self, slot: RulesetSlot) -> None:
+        try:
+            t = asyncio.get_running_loop().create_task(self._recompile(slot))
+        except RuntimeError:
+            return
+        self._retries.add(t)
+        t.add_done_callback(self._retries.discard)
+
+    async def _recompile(self, slot: RulesetSlot) -> None:
+        for delay in RETRY_DELAYS_S:
+            await asyncio.sleep(delay)
+            if self.ended_at is not None:
+                return
+            try:
+                rs = await self._compile_fn(slot.raw)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("recompile failed for %s seq %s", self.session_id, slot.seq)
+                continue
+            cur = slot.compiled
+            if cur is None or rs.failed < cur.failed:
+                log.info("recompiled %s seq %s: %d -> %d failed rules", self.session_id,
+                         slot.seq, cur.failed if cur else -1, rs.failed)
+                slot.compiled = rs
+                slot.fact_names = _fact_names(rs)
+            if slot.compiled.failed == 0:
+                return
 
     def _current_effective(self) -> CompiledRuleset:
         """Best ruleset available right now without waiting: the newest compiled
