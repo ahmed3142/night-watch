@@ -19,3 +19,5 @@ evals/results/raw/
 
 # agent worktrees
 .claude/
+demo-video/node_modules/
+demo-video/out/

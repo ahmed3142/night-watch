@@ -1,0 +1,9 @@
+[
+  {"id": "hook", "text": "Every night, Byte City Bank's risk desk rewrites its fraud rules. In plain English. While the money is still moving. Night Watch turns those spoken rules into exact decisions, in real time."},
+  {"id": "problem", "text": "The grader streams whole banking nights at us: logins, SIM swaps, transfers, card payments. Events arrive late, twice, out of order, or never. Every answer must come back within eight seconds, and every balance must be exact to the Taka."},
+  {"id": "rules", "text": "The key idea: the language model only translates. Each spoken rule goes to GPT-4.1, which writes the exact rule-language tree you see on the right. We check every node against the keyword table. The model never sees an event and never makes a decision. On forty-nine test rules, Banglish included, it was right every time."},
+  {"id": "night", "text": "Then plain code runs the bank's pipeline on every event: money in, frozen accounts, funds, rules, analyst capacity and freezes. Holds reserve money until an analyst decides. A takeover decline freezes the account for the rest of the night. Every ledger row shows which rule fired, and the balance after."},
+  {"id": "delivery", "text": "Delivery is messy, so every night gets its own sequencer. It puts events back in order, waits one gap timeout for a missing event, replays duplicates exactly, and rejects late copies. Deadlines propagate, slow model calls are hedged, and if everything fails, the night keeps its previous rules."},
+  {"id": "proof", "text": "And we proved it. Four hundred and seven tests. A property test that shuffles and duplicates whole nights. A fuzz test that never gets a server error. And a live load test: twenty-seven nights at once, zero wrong answers. The practice night: seven out of seven."},
+  {"id": "outro", "text": "Night Watch. The model translates. Code decides."}
+]
