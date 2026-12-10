@@ -1,3 +1,4 @@
+import json
 import httpx
 import pytest
 
@@ -22,3 +23,9 @@ async def test_malformed_json(client, body):
     r = await client.post("/decide", content=body, headers={"content-type": "application/json"})
     assert r.status_code == 400
     assert r.json() == {"error": "MALFORMED_JSON"}
+
+
+def test_responses_escape_lone_surrogates():
+    from app.main import AsciiJSONResponse
+    body = AsciiJSONResponse(content={"facts": {"f.last_geo": "\ud800", "name": "এন্টারপ্রাইজ"}}).body
+    assert json.loads(body) == {"facts": {"f.last_geo": "\ud800", "name": "এন্টারপ্রাইজ"}}
