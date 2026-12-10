@@ -51,7 +51,13 @@ def _rss_mb() -> float:
 
 def stats_snapshot() -> dict:
     live = sum(1 for sq in SESSIONS.values() if sq.session.ended_at is None)
-    return {**STATS, "by_status": dict(STATS["by_status"]), "sessions": len(SESSIONS), "live_sessions": live,
+    try:
+        from app.compiler import COMPILE_STATS
+        compiler = dict(COMPILE_STATS)
+    except Exception:
+        compiler = {}
+    return {**STATS, "by_status": dict(STATS["by_status"]), "compiler": compiler,
+            "sessions": len(SESSIONS), "live_sessions": live,
             "events_stored": sum(len(sq.done) for sq in SESSIONS.values()), "rss_mb": round(_rss_mb(), 1)}
 
 
@@ -121,8 +127,20 @@ async def console() -> FileResponse:
     return FileResponse(STATIC / "index.html")
 
 
+def _console_allowed(request: Request) -> bool:
+    """NW_CONSOLE_TOKEN set: the console's data needs ?token=<it>, so the nights the
+    grader sends are not readable by anyone with the URL. Unset: open (default)."""
+    want = os.environ.get("NW_CONSOLE_TOKEN")
+    if not want:
+        return True
+    import hmac
+    return hmac.compare_digest(request.query_params.get("token", ""), want)
+
+
 @app.get("/api/sessions")
-async def list_sessions() -> list[dict]:
+async def list_sessions(request: Request):
+    if not _console_allowed(request):
+        return AsciiJSONResponse(status_code=404, content={"error": "NOT_FOUND"})
     out = []
     for sid, sq in reversed(list(SESSIONS.items())):
         tl = sq.session.timeline
@@ -132,7 +150,9 @@ async def list_sessions() -> list[dict]:
 
 
 @app.get("/api/sessions/{sid}")
-async def session_detail(sid: str):
+async def session_detail(sid: str, request: Request):
+    if not _console_allowed(request):
+        return AsciiJSONResponse(status_code=404, content={"error": "NOT_FOUND"})
     sq = SESSIONS.get(sid)
     if sq is None:
         return AsciiJSONResponse(status_code=404, content={"error": "UNKNOWN_SESSION"})
@@ -158,8 +178,18 @@ async def decide(request: Request):
     return resp
 
 
+MAX_BODY_BYTES = 1_000_000  # an event is a few hundred bytes; refuse multi-MB bodies unread
+
+
 async def _decide(request: Request):
+    try:
+        if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
+            return err(413, "PAYLOAD_TOO_LARGE")
+    except ValueError:
+        pass
     raw = await request.body()
+    if len(raw) > MAX_BODY_BYTES:
+        return err(413, "PAYLOAD_TOO_LARGE")
     try:
         ev = json.loads(raw, parse_constant=_reject_constant)
     except (ValueError, UnicodeDecodeError, RecursionError):

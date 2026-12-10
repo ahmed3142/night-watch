@@ -380,12 +380,12 @@ function render() {
 
 async function refresh() {
   try {
-    const r = await fetch("/api/sessions");
+    const r = await fetch("/api/sessions" + location.search);
     state.list = await r.json();
     document.getElementById("health").textContent = "Service healthy";
     if (!state.current && state.list.length) state.current = state.list[0].session_id;
     if (state.current) {
-      const dr = await fetch("/api/sessions/" + encodeURIComponent(state.current));
+      const dr = await fetch("/api/sessions/" + encodeURIComponent(state.current) + location.search);
       state.detail = dr.ok ? await dr.json() : null;
     }
     const key = JSON.stringify([state.list, state.detail]);
