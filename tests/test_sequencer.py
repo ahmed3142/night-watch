@@ -77,6 +77,27 @@ async def test_gap_timeout_then_stale():
     assert [h.ev["seq"] for h in sq.session.history] == [1, 3]
 
 
+async def test_several_lost_seqs_give_up_together():
+    sq = await new_seq(gap_ms=200)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    status, _ = await sq.submit(transfer(7, ts(23, 6), 10))  # 2..6 never arrive
+    waited = loop.time() - t0
+    assert status == 200 and 0.18 <= waited < 0.4
+    assert sq.given_up == {2, 3, 4, 5, 6}
+
+
+async def test_gap_counts_from_first_waiting_arrival():
+    sq = await new_seq(gap_ms=300)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    r4, r3 = await asyncio.gather(sq.submit(transfer(4, ts(23, 3), 10)),
+                                  later(0.2, sq.submit(transfer(3, ts(23, 2), 10))))
+    assert r3[0] == r4[0] == 200
+    assert loop.time() - t0 < 0.45  # not 0.2 + 0.3 per missing seq
+    assert sq.given_up == {2}
+
+
 async def test_rush_of_30_concurrent_debits_never_overdraws():
     sq = await new_seq()
     evs = [transfer(i, ts(23, i // 60, ss=i % 60), 4000) for i in range(2, 32)]

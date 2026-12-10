@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from app.model import MONEY_OUT, HistEvent, dhaka_dt, is_int, parse_date
+from app.model import EVENT_TYPES, MONEY, MONEY_OUT, HistEvent, dhaka_dt, is_int, parse_date
 
 
 @dataclass
@@ -27,6 +27,41 @@ def _get(obj: Any, path: tuple[str, ...] | list[str]) -> Any:
             return None
         cur = cur[part]
     return cur
+
+
+# Which event types define each top-level field (Problem Statement §7.3). Fields an
+# event type does not define are ignored even if present (§7.2: "Ignore them").
+_WITH_CUSTOMER = EVENT_TYPES - {"ANALYST_VERDICT", "RULES_UPDATE", "SESSION_END", "SESSION_START"}
+FIELD_TYPES: dict[str, frozenset[str]] = {
+    "type": EVENT_TYPES, "customer": _WITH_CUSTOMER, "amount": MONEY, "account_id": MONEY,
+    "geo": frozenset({"TRANSFER", "MFS_CASHOUT", "LOGIN"}),
+    "device_id": frozenset({"TRANSFER", "LOGIN", "PASSWORD_RESET"}),
+    "rail": frozenset({"TRANSFER"}), "counterparty": frozenset({"TRANSFER"}),
+    "memo": frozenset({"TRANSFER", "MFS_CASHOUT"}), "agent_id": frozenset({"MFS_CASHOUT"}),
+    "card_id": frozenset({"CARD_TXN"}), "merchant": frozenset({"CARD_TXN"}),
+    "entry_mode": frozenset({"CARD_TXN"}), "biller_category": frozenset({"BILL_PAY"}),
+    "source": frozenset({"SALARY_CREDIT"}), "source_country": frozenset({"REMITTANCE_IN"}),
+    "success": frozenset({"LOGIN"}), "old_device_id": frozenset({"DEVICE_CHANGE"}),
+    "new_device_id": frozenset({"DEVICE_CHANGE"}), "method": frozenset({"PASSWORD_RESET"}),
+    "beneficiary": frozenset({"BENEFICIARY_ADD"}), "ref_seq": frozenset({"ANALYST_VERDICT"}),
+    "verdict": frozenset({"ANALYST_VERDICT"}),
+}
+# Every event.* keyword of the keyword table; anything else reads as missing.
+EVENT_KEYWORDS = frozenset("event." + k for k in (
+    "type amount account_id geo device_id rail memo agent_id card_id entry_mode biller_category "
+    "source source_country success old_device_id new_device_id method ref_seq verdict "
+    "customer.id customer.segment customer.age_band customer.account_age_days "
+    "customer.last_active_days customer.avg_monthly_out customer.home_geo "
+    "counterparty.account_id counterparty.bank counterparty.name counterparty.first_seen "
+    "merchant.id merchant.category merchant.country "
+    "beneficiary.account_id beneficiary.bank beneficiary.name").split())
+
+
+def _field(ev: Any, path: tuple[str, ...] | list[str]) -> Any:
+    """Like _get, but only for fields the event's type defines."""
+    if not isinstance(ev, dict) or not path or ev.get("type") not in FIELD_TYPES.get(path[0], ()):
+        return None
+    return _get(ev, path)
 
 
 def _same(a: Any, b: Any) -> bool:
@@ -57,7 +92,7 @@ def _b_hour(ev, t, history, ctx):
 
 
 def _b_geo_is_home(ev, t, history, ctx):
-    geo = ev.get("geo")
+    geo = _field(ev, ("geo",))
     if not _money_out(ev) or geo is None:
         return None
     return _same(geo, _get(ev, ("customer", "home_geo")))
@@ -274,13 +309,13 @@ def _tag(v: Any) -> tuple[str, Any]:
 
 def _feature(spec: FeatureSpec, ev: dict, t: int, history: list[HistEvent]) -> Any:
     key_path = KEY_PATHS[spec.key]
-    key_value = _get(ev, key_path)
+    key_value = _field(ev, key_path)
     if key_value is None:  # the current event has no value at the key -> missing
         return None
 
     def qualifies(e: dict) -> bool:
         return (e.get("type") in spec.types
-                and _same(_get(e, key_path), key_value)
+                and _same(_field(e, key_path), key_value)
                 and (spec.filter is None or spec.filter(e)))
 
     if spec.kind in LATEST_KINDS:  # the latest earlier matching event; no window
@@ -288,7 +323,7 @@ def _feature(spec: FeatureSpec, ev: dict, t: int, history: list[HistEvent]) -> A
             if qualifies(h.ev):
                 if spec.kind == "mins_since":
                     return _floor_mins(t, h.t)
-                return _get(h.ev, spec.field)  # absent/null there -> missing, no fallback
+                return _field(h.ev, spec.field)  # absent/null there -> missing, no fallback
         return None
 
     lo = t - spec.window * 60
@@ -299,8 +334,8 @@ def _feature(spec: FeatureSpec, ev: dict, t: int, history: list[HistEvent]) -> A
     if spec.kind == "count":
         return len(pool)
     if spec.kind == "distinct":
-        return len({_tag(v) for e in pool if (v := _get(e, spec.field)) is not None})
-    amounts = [a for e in pool if is_int(a := e.get("amount"))]  # events without amount skipped
+        return len({_tag(v) for e in pool if (v := _field(e, spec.field)) is not None})
+    amounts = [a for e in pool if is_int(a := _field(e, ("amount",)))]  # events without amount skipped
     if spec.kind == "sum":
         return sum(amounts)
     if spec.kind == "max":
@@ -316,10 +351,9 @@ def is_graded_fact(name: str) -> bool:
 # ---------------------------------------------------------------- resolver
 
 def _event_field(ev: dict, name: str) -> Any:
-    parts = name[len("event."):].split(".")
-    if any(p == "" for p in parts):
+    if name not in EVENT_KEYWORDS:
         return None
-    return _get(ev, parts)
+    return _field(ev, name[len("event."):].split("."))
 
 
 def _compute(name: Any, ev: dict, t: int, history: list[HistEvent], ctx: FactContext) -> Any:

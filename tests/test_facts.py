@@ -274,7 +274,8 @@ def test_cashout_and_bill_counts():
 def test_thresholds():
     hist = [transfer(m=-1, amount=10000), transfer(m=-2, amount=9999),
             cashout(m=-3, amount=20000, device_id="D-1")]
-    assert R(transfer(), hist)("f.dev_big_60m") == 2
+    # MFS_CASHOUT does not define device_id (§7.3); an extra one is ignored (§7.2)
+    assert R(transfer(), hist)("f.dev_big_60m") == 1
     hist = [card(m=-1, amount=100), card(m=-2, amount=101), card(m=-3, amount=1)]
     assert R(card(), hist)("f.small_card_10m") == 2
 
@@ -539,3 +540,26 @@ def test_feature_table_matches_keyword_table():
     inc = {name for name, spec in FEATURES.items() if spec.include_current}
     assert inc == {"f.agents_90m", "f.card_max_120m", "f.cp_senders_30m", "f.out_sum_30m_inc",
                    "f.senders_15m", "f.senders_to_cp_60m"}
+
+
+# ---------------------------------------------------------------- extra fields
+
+def test_extra_event_fields_read_missing():
+    ev = transfer()
+    ev["risk_score"] = 99
+    r = R(ev)
+    assert r("event.risk_score") is None
+    assert r("event.seq") is None
+    assert r("event.ts") is None
+    assert r("event.session_id") is None
+    assert r("event.amount") == ev["amount"]
+
+
+def test_fields_outside_type_read_missing():
+    ev = card()
+    ev["geo"] = "Dhaka"
+    ev["device_id"] = "D-1"
+    r = R(ev)
+    assert r("event.geo") is None
+    assert r("event.device_id") is None
+    assert r("txn.geo_is_home") is None

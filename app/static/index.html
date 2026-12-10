@@ -172,7 +172,10 @@ const OUT = new Set(["TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY"]);
 
 let state = { list: [], current: null, detail: null, lastKey: "" };
 
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const DECS = new Set(["APPROVE", "HOLD", "DECLINE", "ACK"]);
+const decCls = (d) => (DECS.has(d) ? d : "");
+const decTxt = (d) => esc(String(d ?? "").toLowerCase());
 const taka = (n) => (n == null ? "–" : "Tk " + Number(n).toLocaleString("en-US"));
 const hms = (ts) => (ts || "").slice(11, 19);
 const hm = (ts) => (ts || "").slice(11, 16);
@@ -209,7 +212,7 @@ function rulesHtml(rs) {
   const rows = (rs.rules || []).map((r) => {
     const c = r.compiled;
     const outcome = c
-      ? `<div class="outcome"><span class="dec ${c.decision}">${c.decision.toLowerCase()}</span>
+      ? `<div class="outcome"><span class="dec ${decCls(c.decision)}">${decTxt(c.decision)}</span>
            <span>${esc(REASON[c.reason] || c.reason)}</span>
            ${c.freeze ? "<span>freeze account</span>" : ""}
            <span class="c-muted">${c.stop ? "stops here" : "keeps checking"}</span></div>`
@@ -275,9 +278,9 @@ function tapeSvg(d) {
     const h = isOut ? 28 : 10, w = isOut ? 4 : 2;
     const fill = c && isOut ? c : (e.type in PLAIN && e.decision === "APPROVE" ? "#a1a1a6" : "#55555a");
     ticks += `<rect x="${xx - w / 2}" y="${tickY + 14 - h}" width="${w}" height="${h}" rx="1" fill="${fill}">
-      <title>seq ${e.seq} · ${PLAIN[e.type] || e.type} · ${e.decision}${e.amount != null ? " · " + taka(e.amount) : ""}</title></rect>`;
+      <title>seq ${esc(e.seq)} · ${esc(PLAIN[e.type] || e.type)} · ${esc(e.decision)}${e.amount != null ? " · " + esc(taka(e.amount)) : ""}</title></rect>`;
   });
-  const lab = (ts, anchor) => `<text x="${x(ts)}" y="${H - 8}" text-anchor="${anchor}" fill="#85858b" font-size="11" font-family="Geist Mono, monospace">${hm(ts)}</text>`;
+  const lab = (ts, anchor) => `<text x="${x(ts)}" y="${H - 8}" text-anchor="${anchor}" fill="#85858b" font-size="11" font-family="Geist Mono, monospace">${esc(hm(ts))}</text>`;
   return `<svg class="tape" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Balances and decisions over the night">
     ${grid}${lines}${ticks}${lab(span[0].ts, "start")}${lab(span[span.length - 1].ts, "end")}</svg>`;
 }
@@ -315,10 +318,10 @@ function accountsHtml(d) {
 
 function ledgerHtml(d) {
   const rows = [...(d.timeline || [])].reverse().map((e) => `<tr>
-      <td class="mono c-muted">${e.seq}</td><td class="mono c-2">${hms(e.ts)}</td>
+      <td class="mono c-muted">${esc(e.seq)}</td><td class="mono c-2">${esc(hms(e.ts))}</td>
       <td>${esc(PLAIN[e.type] || e.type)}</td><td class="mono c-2">${esc(e.account_id || "")}</td>
       <td class="r num">${e.amount != null ? taka(e.amount) : ""}</td>
-      <td><span class="dec ${e.decision}">${e.decision.toLowerCase()}</span></td>
+      <td><span class="dec ${decCls(e.decision)}">${decTxt(e.decision)}</span></td>
       <td class="c-2">${(e.reason_codes || []).filter((r) => r !== "NONE").map((r) => esc((REASON[r] || r.toLowerCase().replaceAll("_", " ")))).join(", ")}</td>
       <td class="mono c-muted">${(e.matched_rules || []).map(esc).join(", ")}</td>
       <td class="r num">${e.balance_after != null ? taka(e.balance_after) : ""}</td></tr>`).join("");
@@ -335,7 +338,7 @@ function render() {
   const nav = document.getElementById("nights");
   nav.innerHTML = state.list.map((s) => `<button class="night" data-id="${esc(s.session_id)}" aria-current="${s.session_id === state.current}">
       <span class="dot${s.live ? " live" : ""}" title="${s.live ? "in progress" : "ended"}"></span>
-      <span class="id">${esc(s.session_id)}</span><span class="count num">${s.events}</span></button>`).join("")
+      <span class="id">${esc(s.session_id)}</span><span class="count num">${esc(s.events)}</span></button>`).join("")
     || `<span class="c-muted" style="padding:0 8px;font-size:12px">None yet</span>`;
   const main = document.getElementById("main");
   const d = state.detail;
@@ -349,7 +352,7 @@ function render() {
   const ended = (d.timeline || []).some((e) => e.type === "SESSION_END");
   main.innerHTML = `<div class="head">
       <div><h1>${esc(d.session_id)}</h1>
-        <div class="head-sub">Night of ${esc(d.night[0].slice(0, 10))}, ${hm(d.night[0])} to ${hm(d.night[1])} Dhaka time</div></div>
+        <div class="head-sub">Night of ${esc(d.night[0].slice(0, 10))}, ${esc(hm(d.night[0]))} to ${esc(hm(d.night[1]))} Dhaka time</div></div>
       <div class="head-meta">${ended ? "Night ended" : "Night in progress"}<br>${d.rulesets.length} ${d.rulesets.length === 1 ? "ruleset" : "rulesets"} received</div>
     </div>
     ${stats(d)}

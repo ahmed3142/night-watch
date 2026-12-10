@@ -150,3 +150,29 @@ async def test_compile_error_keeps_previous_ruleset():
     await run(s, bad)
     b = await run(s, transfer(3, ts(23, 1), 100))
     assert (b["decision"], b["matched_rules"]) == ("HOLD", ["H"])
+
+
+async def test_start_survives_compile_fn_that_raises_immediately():
+    def broken(raw):  # not even a coroutine: raises when called
+        raise RuntimeError("no OpenAI key")
+
+    s = Session(start([rule("H")]), compile_fn=broken)
+    assert (await run(s, start([rule("H")])))["decision"] == "ACK"
+    b = await run(s, transfer(2, ts(23, 1), 100))
+    assert (b["decision"], b["matched_rules"]) == ("APPROVE", [])
+
+
+async def test_start_survives_missing_compiler(monkeypatch):
+    import builtins
+    real_import = builtins.__import__
+
+    def no_compiler(name, *a, **kw):
+        if name == "app.compiler":
+            raise ImportError("compiler missing")
+        return real_import(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", no_compiler)
+    s = Session(start([rule("H")]))
+    assert (await run(s, start([rule("H")])))["decision"] == "ACK"
+    b = await run(s, transfer(2, ts(23, 1), 100))
+    assert b["decision"] == "APPROVE"
