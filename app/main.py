@@ -91,11 +91,12 @@ async def lifespan(_app: FastAPI):
         from app import compiler
         compiler._get_client()
         model = compiler._model()
+        seeded = len(compiler._cache)
     except Exception:
         log.exception("compiler warm-up failed")
-        model = "?"
-    log.info("startup model=%s key_present=%s gap_cap_ms=%s", model,
-             bool(os.environ.get("OPENAI_API_KEY")), 5000)
+        model, seeded = "?", 0
+    log.info("startup model=%s key_present=%s gap_cap_ms=%s seeded_rules=%s", model,
+             bool(os.environ.get("OPENAI_API_KEY")), 5000, seeded)
     task = asyncio.create_task(_housekeeping())
     yield
     task.cancel()

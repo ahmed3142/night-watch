@@ -304,6 +304,32 @@ def canonical_key(res: dict) -> str:
 
 _cache: dict[str, dict] = {}
 _inflight: dict[str, asyncio.Future] = {}
+SEED_PATH = os.path.join(os.path.dirname(__file__), "seed_cache.json")
+
+
+def load_seed(path: str = SEED_PATH) -> int:
+    """Pre-fill the cache with known-good compilations (tools/build_seed_cache.py), so
+    known rule texts need no LLM call: instant, and immune to an outage or a restart."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            seed = json.load(f)
+    except FileNotFoundError:
+        return 0
+    except Exception:
+        log.exception("seed cache unreadable; continuing without it")
+        return 0
+    n = 0
+    for text, out in seed.items():
+        try:
+            _cache.setdefault(text, validate_output(out))
+            n += 1
+        except Exception:
+            log.warning("seed entry rejected for %r", text[:80])
+    return n
+
+
+if os.environ.get("NW_SEED_CACHE", "1") != "0":
+    log.info("seed cache: %d rules", load_seed())
 
 
 def _model() -> str:
