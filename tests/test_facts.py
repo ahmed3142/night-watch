@@ -487,6 +487,18 @@ def test_resolver_memoizes():
     assert r("f.out_count_10m") == 1
 
 
+def test_resolver_ignores_current_event_in_history():
+    cur = transfer(amount=500)
+    history = H([transfer(m=-1, amount=100)])
+    r = make_resolver(cur, parse_ts(cur["ts"]), history, FactContext(0, set()))
+    history.append(HistEvent(parse_ts(cur["ts"]), cur))   # engine appends before facts are read
+    assert r("f.out_count_10m") == 1
+    assert r("f.out_sum_30m_inc") == 600
+    r2 = make_resolver(cur, parse_ts(cur["ts"]), history, FactContext(0, set()))
+    assert r2("f.out_sum_30m_inc") == 600
+    assert r2("f.mins_since_out") == 1
+
+
 def test_is_graded_fact():
     assert is_graded_fact("f.failed_logins_45m") is True
     assert is_graded_fact("f.failed_logins_50m") is False

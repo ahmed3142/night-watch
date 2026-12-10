@@ -337,7 +337,13 @@ def _compute(name: Any, ev: dict, t: int, history: list[HistEvent], ctx: FactCon
 
 
 def make_resolver(ev: dict, t: int, history: list[HistEvent], ctx: FactContext) -> Callable[[str], Any]:
-    """name -> value, or None when missing or undefined. Memoized per event."""
+    """name -> value, or None when missing or undefined. Memoized per event.
+
+    `history` is every earlier processed event in seq order. It is snapshotted here, and
+    the current event object is dropped from it, so the caller may append the current
+    event to its live history list before the facts are read.
+    """
+    history = [h for h in history if h.ev is not ev]
     cache: dict[str, Any] = {}
 
     def resolve(name: str) -> Any:
