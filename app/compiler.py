@@ -1,0 +1,382 @@
+"""LLM rule compiler: the desk's spoken-English rules -> exact JSON rule trees.
+
+compile_ruleset() never raises. Each enabled rule's text is translated by one LLM
+call (in parallel across rules), shape-validated, retried once with the error, and
+cross-checked against the fixed outcome words. A rule that cannot be compiled gets a
+`when` that never matches, so the other rules stay live.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import logging
+import os
+import re
+from collections import Counter
+
+from app.model import DECISIONS, REASONS, CompiledRule, CompiledRuleset, is_int
+from app.prompt import SYSTEM_PROMPT
+
+log = logging.getLogger("nightwatch.compiler")
+
+OPS = frozenset({"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"})
+NUMERIC_OPS = frozenset({"gt", "gte", "lt", "lte"})
+LIST_OPS = frozenset({"in", "not_in", "contains_any"})
+NEVER = {"fact": "UNDEFINED", "op": "eq", "value": 0}
+
+LLM_TIMEOUT = 6.0      # one call
+RULE_BUDGET = 6.5      # whole compile of one rule (samples + retry)
+MIN_RETRY_TIME = 1.0   # don't start a retry with less than this left
+
+DEFAULT_MODEL = "gpt-4.1"
+_REASONING_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+
+# ---------------------------------------------------------------- LLM call
+
+_client = None
+_rejected_params: dict[str, set[str]] = {}
+
+
+def _get_client():
+    global _client
+    if _client is None:
+        from openai import AsyncOpenAI
+        _client = AsyncOpenAI(max_retries=0, timeout=LLM_TIMEOUT)
+    return _client
+
+
+async def _llm_json(system: str, user: str, model: str) -> dict:
+    """One chat completion in JSON mode. `model` may carry a reasoning effort as
+    "gpt-5.4-mini@low". Raises on any API or parse error."""
+    import openai
+
+    name, _, effort = model.partition("@")
+    kwargs: dict = {
+        "model": name,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "response_format": {"type": "json_object"},
+        "timeout": LLM_TIMEOUT,
+    }
+    if name.startswith(_REASONING_PREFIXES):
+        kwargs["reasoning_effort"] = effort or os.environ.get("NW_REASONING_EFFORT", "none")
+    else:
+        kwargs["temperature"] = 0
+    for p in _rejected_params.get(name, ()):
+        kwargs.pop(p, None)
+    client = _get_client()
+    try:
+        resp = await client.chat.completions.create(**kwargs)
+    except openai.BadRequestError as e:
+        # Some models reject temperature / reasoning_effort: drop it once and remember.
+        msg = str(e)
+        dropped = [p for p in ("temperature", "reasoning_effort") if p in kwargs and p in msg]
+        if not dropped:
+            raise
+        _rejected_params.setdefault(name, set()).update(dropped)
+        log.warning("model %s rejected %s; retrying without", name, dropped)
+        for p in dropped:
+            kwargs.pop(p)
+        resp = await client.chat.completions.create(**kwargs)
+    content = resp.choices[0].message.content or ""
+    out = json.loads(content)
+    if not isinstance(out, dict):
+        raise ValueError("top level is not a JSON object")
+    return out
+
+
+# ---------------------------------------------------------------- outcome words
+
+_QUOTED_RE = re.compile(r'"[^"]*"|“[^”]*”')
+_DECISION_RES = {
+    "APPROVE": re.compile(r"\bapprov"),
+    "HOLD": re.compile(r"\b(?:hold|holds|holding|held)\b"),
+    "DECLINE": re.compile(r"\bdeclin"),
+}
+_REASON_PHRASES = {
+    "account takeover": "ACCOUNT_TAKEOVER",
+    "mule activity": "MULE_ACTIVITY",
+    "social engineering scam": "SOCIAL_ENGINEERING_SCAM",
+    "card testing": "CARD_TESTING",
+    "dormant reactivation": "DORMANT_REACTIVATION",
+    "no fraud reason": "NONE",
+}
+
+
+def outcome_from_text(text: str) -> dict:
+    """The outcome said by the fixed outcome words, outside quoted values.
+    decision / reason are None unless exactly one kind is found; stop is None unless
+    exactly one of "further rules" / "the rest" is found."""
+    t = _QUOTED_RE.sub(" ", text or "").lower()
+    t = re.sub(r"\s+", " ", t)
+    decisions = [d for d, rx in _DECISION_RES.items() if rx.search(t)]
+    reasons = {code for phrase, code in _REASON_PHRASES.items() if phrase in t}
+    stop_true = "further rules" in t
+    stop_false = "the rest" in t
+    return {
+        "decision": decisions[0] if len(decisions) == 1 else None,
+        "reason": next(iter(reasons)) if len(reasons) == 1 else None,
+        "freeze": "freez" in t,
+        "stop": stop_true if stop_true != stop_false else None,
+    }
+
+
+# ---------------------------------------------------------------- validation
+
+def _norm_scalar(v):
+    if isinstance(v, float):
+        if v.is_integer():
+            return int(v)
+        raise ValueError(f"non-integer number {v!r}")
+    if v is None or isinstance(v, (str, bool, int)):
+        return v
+    raise ValueError(f"bad value {v!r}")
+
+
+def validate_condition(c, depth: int = 1) -> dict:
+    """Return a normalized copy of condition c, or raise ValueError."""
+    if depth > 12:
+        raise ValueError("condition nested too deeply")
+    if not isinstance(c, dict):
+        raise ValueError(f"condition must be an object, got {type(c).__name__}")
+    keys = set(c)
+    if keys in ({"all"}, {"any"}):
+        k = next(iter(keys))
+        kids = c[k]
+        if not isinstance(kids, list):
+            raise ValueError(f'"{k}" must be a list of conditions')
+        return {k: [validate_condition(x, depth + 1) for x in kids]}
+    if keys == {"not"}:
+        return {"not": validate_condition(c["not"], depth + 1)}
+    if not {"fact", "op"} <= keys or keys - {"fact", "op", "value"}:
+        raise ValueError(f"bad condition keys {sorted(keys)}: a leaf is exactly fact, op, value")
+    fact, op = c["fact"], c["op"]
+    if not isinstance(fact, str) or not fact:
+        raise ValueError("fact must be a non-empty string")
+    if op not in OPS:
+        raise ValueError(f"unknown op {op!r}; allowed: {sorted(OPS)}")
+    if op == "is_missing":
+        return {"fact": fact, "op": op, "value": None}
+    if "value" not in keys:
+        raise ValueError(f"leaf {fact} {op} has no value")
+    v = c["value"]
+    if op in LIST_OPS:
+        if not isinstance(v, list):
+            raise ValueError(f"{op} needs a list value")
+        v = [_norm_scalar(x) for x in v]
+        if op == "contains_any" and not all(isinstance(x, str) for x in v):
+            raise ValueError("contains_any needs a list of strings")
+    else:
+        v = _norm_scalar(v)
+        if op in NUMERIC_OPS and not is_int(v):
+            raise ValueError(f"{op} needs an integer value, got {v!r}")
+    return {"fact": fact, "op": op, "value": v}
+
+
+def validate_output(raw) -> dict:
+    """Normalize the LLM's object to {when, decision, reason, freeze, stop}."""
+    if not isinstance(raw, dict):
+        raise ValueError("output must be a JSON object")
+    raw = dict(raw)
+    then = raw.pop("then", None)
+    if isinstance(then, dict):
+        for k in ("decision", "reason", "freeze"):
+            raw.setdefault(k, then.get(k))
+    if "when" not in raw:
+        raise ValueError('missing "when"')
+    when = validate_condition(raw["when"])
+    decision = str(raw.get("decision") or "").strip().upper()
+    if decision not in DECISIONS:
+        raise ValueError(f"decision must be one of {sorted(DECISIONS)}")
+    reason = str(raw.get("reason") or "").strip().upper()
+    if reason not in REASONS:
+        raise ValueError(f"reason must be one of {sorted(REASONS)}")
+    freeze = raw.get("freeze", False)
+    stop = raw.get("stop")
+    if not isinstance(freeze, bool):
+        raise ValueError("freeze must be a boolean")
+    if not isinstance(stop, bool):
+        raise ValueError("stop must be a boolean")
+    return {"when": when, "decision": decision, "reason": reason, "freeze": freeze, "stop": stop}
+
+
+def canonical(c):
+    """Condition with the children of all/any sorted, for comparing trees."""
+    if isinstance(c, dict):
+        if "all" in c or "any" in c:
+            k = "all" if "all" in c else "any"
+            kids = [canonical(x) for x in c[k]]
+            return {k: sorted(kids, key=lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False))}
+        if "not" in c:
+            return {"not": canonical(c["not"])}
+    return c
+
+
+def canonical_key(res: dict) -> str:
+    return json.dumps({**res, "when": canonical(res["when"])}, sort_keys=True, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------- per-rule compile
+
+_cache: dict[str, dict] = {}
+_inflight: dict[str, asyncio.Future] = {}
+
+
+def _model() -> str:
+    return os.environ.get("NW_MODEL") or DEFAULT_MODEL
+
+
+def _samples() -> int:
+    try:
+        return max(1, int(os.environ.get("NW_SAMPLES", "1")))
+    except ValueError:
+        return 1
+
+
+def _user_message(text: str) -> str:
+    return f"Rule text:\n{text}"
+
+
+async def _one_sample(text: str, model: str, deadline: float) -> dict | None:
+    """One translation with at most one retry (if time remains). None on failure."""
+    loop = asyncio.get_running_loop()
+    user = _user_message(text)
+    msg = user
+    for attempt in range(2):
+        remaining = deadline - loop.time()
+        if remaining <= 0 or (attempt > 0 and remaining < MIN_RETRY_TIME):
+            break
+        raw = None
+        try:
+            raw = await asyncio.wait_for(_llm_json(SYSTEM_PROMPT, msg, model), min(remaining, LLM_TIMEOUT + 0.5))
+            return validate_output(raw)
+        except asyncio.TimeoutError:
+            log.warning("compile timed out (attempt %d) for %r", attempt + 1, text[:80])
+            break
+        except Exception as e:  # API error, bad JSON, bad shape
+            err = f"{type(e).__name__}: {e}"[:500]
+            log.warning("compile attempt %d failed: %s", attempt + 1, err)
+            prev = json.dumps(raw, ensure_ascii=False)[:3000] if raw is not None else "(none)"
+            msg = (f"{user}\n\nYour previous output was invalid.\nPrevious output: {prev}\n"
+                   f"Error: {err}\nReturn the corrected JSON object only.")
+    return None
+
+
+async def _translate(text: str, model: str, samples: int) -> dict | None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + RULE_BUDGET
+    if samples <= 1:
+        return await _one_sample(text, model, deadline)
+    outs = await asyncio.gather(*(_one_sample(text, model, deadline) for _ in range(samples)))
+    valid = [o for o in outs if o is not None]
+    if not valid:
+        return None
+    keys = [canonical_key(o) for o in valid]
+    if len(set(keys)) == 1:
+        return valid[0]
+    log.info("samples disagree for %r; asking once more", text[:80])
+    extra = await _one_sample(text, model, deadline)
+    if extra is not None:
+        valid.append(extra)
+        keys.append(canonical_key(extra))
+    best, n = Counter(keys).most_common(1)[0]
+    return valid[keys.index(best)] if n >= 2 else valid[0]
+
+
+def _apply_outcome(text: str, res: dict) -> dict:
+    o = outcome_from_text(text)
+    res = dict(res)
+    for k in ("decision", "reason", "stop"):
+        if o[k] is not None and o[k] != res[k]:
+            log.warning("outcome %s: llm=%r text=%r for %r", k, res[k], o[k], text[:80])
+            res[k] = o[k]
+    if o["freeze"] != res["freeze"]:
+        log.warning("outcome freeze: llm=%r text=%r for %r", res["freeze"], o["freeze"], text[:80])
+        res["freeze"] = o["freeze"]
+    return res
+
+
+def _fallback(text: str) -> dict:
+    o = outcome_from_text(text)
+    return {"when": dict(NEVER), "decision": o["decision"] or "APPROVE", "reason": o["reason"] or "NONE",
+            "freeze": o["freeze"], "stop": bool(o["stop"])}
+
+
+async def compile_rule_text(text: str, model: str | None = None, samples: int | None = None,
+                            use_cache: bool = True) -> tuple[dict, bool]:
+    """Compile one rule text -> ({when, decision, reason, freeze, stop}, ok).
+    ok False means the never-match fallback. Successes are cached by exact text and
+    concurrent compiles of the same text share one call."""
+    if not use_cache:
+        return await _compile_uncached(text, model or _model(), samples or _samples())
+    if text in _cache:
+        return copy.deepcopy(_cache[text]), True
+    fut = _inflight.get(text)
+    if fut is None:
+        fut = asyncio.ensure_future(_compile_uncached(text, model or _model(), samples or _samples()))
+        _inflight[text] = fut
+
+        def _done(f, text=text):
+            _inflight.pop(text, None)
+            if not f.cancelled() and f.exception() is None:
+                res, ok = f.result()
+                if ok:
+                    _cache[text] = res
+        fut.add_done_callback(_done)
+    res, ok = await asyncio.shield(fut)
+    return copy.deepcopy(res), ok
+
+
+async def _compile_uncached(text: str, model: str, samples: int) -> tuple[dict, bool]:
+    try:
+        res = await _translate(text, model, samples)
+    except Exception:
+        log.exception("compile crashed for %r", text[:80])
+        res = None
+    if res is None:
+        log.error("rule could not be compiled; it will never match: %r", text[:120])
+        return _fallback(text), False
+    return _apply_outcome(text, res), True
+
+
+# ---------------------------------------------------------------- ruleset
+
+async def compile_ruleset(ruleset: dict) -> CompiledRuleset:
+    """Compile a whole ruleset. Never raises."""
+    version, dd, dr = "", "APPROVE", "NONE"
+    try:
+        version = str(ruleset.get("version", ""))
+        default = ruleset.get("default") or {}
+        dd = default.get("decision") or dd
+        dr = default.get("reason") or dr
+        rules = [r for r in (ruleset.get("rules") or []) if isinstance(r, dict)]
+        live = [r for r in rules if r.get("enabled") is not False and isinstance(r.get("text"), str)]
+        results = await asyncio.gather(*(compile_rule_text(r["text"]) for r in live),
+                                       return_exceptions=True)
+        by_id = {}
+        for r, out in zip(live, results):
+            if isinstance(out, BaseException):
+                log.error("compile failed for rule %s: %r", r.get("id"), out)
+                by_id[id(r)] = _fallback(r["text"])
+            else:
+                by_id[id(r)] = out[0]
+        compiled = []
+        for r in rules:
+            if id(r) in by_id:
+                res, enabled = by_id[id(r)], True
+            else:
+                res, enabled = _fallback(r.get("text") or ""), False
+            compiled.append(CompiledRule(
+                id=str(r.get("id", "")),
+                priority=r.get("priority", 0) if is_int(r.get("priority", 0)) else 0,
+                enabled=enabled,
+                when=res["when"] if enabled else dict(NEVER),
+                decision=res["decision"],
+                reason=res["reason"],
+                freeze=bool(res["freeze"]),
+                stop=bool(res["stop"]),
+            ))
+        return CompiledRuleset(version=version, default_decision=dd, default_reason=dr, rules=tuple(compiled))
+    except Exception:
+        log.exception("compile_ruleset crashed")
+        return CompiledRuleset(version=version, default_decision=dd, default_reason=dr, rules=())
