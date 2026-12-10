@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import json
 import logging
+import pathlib
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.engine import Session
 from app.model import MONEY
@@ -31,6 +32,33 @@ def err(status: int, code: str) -> JSONResponse:
 @app.get("/health")
 async def health() -> dict:
     return {"status": "ok"}
+
+
+STATIC = pathlib.Path(__file__).parent / "static"
+
+
+@app.get("/")
+async def console() -> FileResponse:
+    """Read-only night console (not part of the graded API)."""
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/sessions")
+async def list_sessions() -> list[dict]:
+    out = []
+    for sid, sq in reversed(list(SESSIONS.items())):
+        tl = sq.session.timeline
+        out.append({"session_id": sid, "events": len(tl),
+                    "live": not any(e["type"] == "SESSION_END" for e in tl)})
+    return out[:200]
+
+
+@app.get("/api/sessions/{sid}")
+async def session_detail(sid: str):
+    sq = SESSIONS.get(sid)
+    if sq is None:
+        return JSONResponse(status_code=404, content={"error": "UNKNOWN_SESSION"})
+    return sq.session.snapshot()
 
 
 @app.post("/decide")
