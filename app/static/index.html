@@ -256,6 +256,7 @@ function tapeSvg(d) {
   const ids = d.accounts.map((a) => a.account_id);
   const shades = ["#ededed", "#a1a1a6", "#6b6b70", "#55555a"];
   let lines = "";
+  const labels = [];
   ids.forEach((id, i) => {
     const pts = money.filter((e) => e.account_id === id);
     if (!pts.length) return;
@@ -268,7 +269,13 @@ function tapeSvg(d) {
     p += `H${W - padR}`;
     lines += `<path d="${p}" fill="none" stroke="${shades[Math.min(i, 3)]}" stroke-width="${i === 0 ? 1.75 : 1.25}"/>`;
     const last = pts[pts.length - 1];
-    lines += `<text x="${W - padR}" y="${y(last.balance_after) - 6}" text-anchor="end" fill="${shades[Math.min(i, 3)]}" font-size="11" font-family="Geist Mono, monospace">${esc(id)}</text>`;
+    labels.push({ id, ly: y(last.balance_after) - 6, fill: shades[Math.min(i, 3)] });
+  });
+  // keep end labels at least 12px apart, so close balances stay readable
+  labels.sort((p, q) => p.ly - q.ly);
+  labels.forEach((l, k) => { if (k && l.ly - labels[k - 1].ly < 12) l.ly = labels[k - 1].ly + 12; });
+  labels.forEach((l) => {
+    lines += `<text x="${W - padR}" y="${l.ly}" text-anchor="end" fill="${l.fill}" font-size="11" font-family="Geist Mono, monospace">${esc(l.id)}</text>`;
   });
   const col = { APPROVE: "#a1a1a6", HOLD: "#e3a94b", DECLINE: "#e5484d" };
   let ticks = `<line x1="${padL}" x2="${W - padR}" y1="${tickY + 14}" y2="${tickY + 14}" stroke="rgba(237,237,237,0.08)"/>`;
