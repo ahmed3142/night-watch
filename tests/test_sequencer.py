@@ -1,0 +1,134 @@
+import asyncio
+import copy
+
+import httpx
+import pytest
+
+import app.engine as engine
+import app.main as main
+from app.engine import Session
+from app.sequencer import Sequencer
+from tests.helpers import (
+    ALWAYS, N0_EVENTS, N0_EXPECTED, NIGHT0_TABLE, graded_diff, rule, sim_swap, start,
+    stub_compiler, transfer, ts,
+)
+
+HOLD_TABLE = {"H": (ALWAYS, "HOLD", "MULE_ACTIVITY", False, False)}
+
+
+async def new_seq(rules=None, table=None, gap_ms=200) -> Sequencer:
+    st = start(rules or [], gap_ms=gap_ms)
+    sq = Sequencer(Session(st, compile_fn=stub_compiler(table or {})))
+    assert (await sq.submit(st))[0] == 200
+    return sq
+
+
+async def later(delay: float, coro):
+    await asyncio.sleep(delay)
+    return await coro
+
+
+async def test_ooo_reorders():
+    sq = await new_seq()
+    r3, r2 = await asyncio.gather(sq.submit(sim_swap(3, ts(23, 2))),
+                                  later(0.05, sq.submit(transfer(2, ts(23, 1), 10))))
+    assert r2[0] == r3[0] == 200
+    assert [h.ev["seq"] for h in sq.session.history] == [1, 2, 3]
+
+
+async def test_duplicate_done_replays_even_after_rules_change():
+    sq = await new_seq([rule("H")], HOLD_TABLE)
+    ev = transfer(2, ts(23, 1), 10)
+    first = await sq.submit(ev)
+    dup = copy.deepcopy(ev)
+    dup["received_at"] = ts(23, 9)
+    assert await sq.submit(dup) == first
+    assert sq.session.accounts["A-1"].available == 80000 - 10
+
+
+async def test_duplicate_while_pending_shares_answer():
+    sq = await new_seq([rule("H")], HOLD_TABLE, gap_ms=1000)
+    ev3 = transfer(3, ts(23, 2), 10)
+    a, b, _ = await asyncio.gather(sq.submit(ev3), later(0.02, sq.submit(copy.deepcopy(ev3))),
+                                   later(0.05, sq.submit(transfer(2, ts(23, 1), 10))))
+    assert a == b and a[1]["decision"] == "HOLD"
+    assert sq.session.accounts["A-1"].available == 80000 - 20
+
+
+async def test_payload_mismatch_done_and_pending():
+    sq = await new_seq(gap_ms=1000)
+    await sq.submit(transfer(2, ts(23, 1), 10))
+    assert await sq.submit(transfer(2, ts(23, 1), 11)) == (409, {"error": "PAYLOAD_MISMATCH"})
+    t4 = asyncio.ensure_future(sq.submit(transfer(4, ts(23, 3), 10)))
+    await asyncio.sleep(0.02)
+    assert await sq.submit(transfer(4, ts(23, 3), 99)) == (409, {"error": "PAYLOAD_MISMATCH"})
+    await sq.submit(sim_swap(3, ts(23, 2)))
+    assert (await t4)[0] == 200
+
+
+async def test_gap_timeout_then_stale():
+    sq = await new_seq(gap_ms=200)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    status, _ = await sq.submit(transfer(3, ts(23, 2), 10))
+    waited = loop.time() - t0
+    assert status == 200 and 0.18 <= waited < 1.0
+    assert await sq.submit(transfer(2, ts(23, 1), 10)) == (409, {"error": "STALE_SEQ"})
+    assert [h.ev["seq"] for h in sq.session.history] == [1, 3]
+
+
+async def test_rush_of_30_concurrent_debits_never_overdraws():
+    sq = await new_seq()
+    evs = [transfer(i, ts(23, i // 60, ss=i % 60), 4000) for i in range(2, 32)]
+    results = await asyncio.gather(*(later(0.001 * ((i * 7) % 30), sq.submit(e)) for i, e in enumerate(evs)))
+    approved = [r for _, r in results if r["decision"] == "APPROVE"]
+    assert len(approved) == 20  # 80000 / 4000
+    assert all(r["balance_after"] >= 0 for _, r in results)
+    assert sq.session.accounts["A-1"].available == 0
+
+
+# --------------------------------------------------------------- HTTP layer
+@pytest.fixture
+async def client(monkeypatch):
+    monkeypatch.setattr(engine, "_default_compile_fn", lambda: stub_compiler(NIGHT0_TABLE))
+    main.SESSIONS.clear()
+    transport = httpx.ASGITransport(app=main.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        yield c
+
+
+async def test_http_night0_with_ooo_wave(client):
+    by_seq = {e["seq"]: e for e in N0_EVENTS}
+
+    async def send(seq, delay=0.0):
+        await asyncio.sleep(delay)
+        r = await client.post("/decide", json=by_seq[seq])
+        return seq, r.status_code, r.json()
+
+    out = [await send(1), await send(2)]
+    out += await asyncio.gather(send(4), send(3, 0.05))
+    for s in (5, 6, 7):
+        out.append(await send(s))
+    for seq, status, body in out:
+        exp_status, exp = N0_EXPECTED[seq]
+        assert status == exp_status and graded_diff(body, exp) == [], seq
+
+
+async def test_http_unknown_session_and_account(client):
+    assert (await client.post("/decide", json=transfer(2, ts(23, 0), 1, sid="NOPE"))).json() == \
+        {"error": "UNKNOWN_SESSION"}
+    await client.post("/decide", json=start([], sid="S-H"))
+    r = await client.post("/decide", json=transfer(2, ts(23, 0), 1, sid="S-H", acct="A-404"))
+    assert (r.status_code, r.json()) == (400, {"error": "UNKNOWN_ACCOUNT"})
+    r = await client.post("/decide", json=transfer(2, ts(23, 0), 1, sid="S-H", cp="A-404", rail="INTERNAL"))
+    assert (r.status_code, r.json()) == (400, {"error": "UNKNOWN_ACCOUNT"})
+
+
+async def test_http_invalid_does_not_take_turn(client):
+    await client.post("/decide", json=start([], sid="S-I"))
+    bad = transfer(2, ts(23, 0), 1, sid="S-I")
+    bad["amount"] = True
+    r = await client.post("/decide", json=bad)
+    assert (r.status_code, r.json()) == (400, {"error": "INVALID_FIELD"})
+    r = await client.post("/decide", json=transfer(2, ts(23, 0), 1, sid="S-I"))
+    assert r.status_code == 200 and r.json()["decision"] == "APPROVE"
