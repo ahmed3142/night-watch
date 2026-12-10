@@ -1,0 +1,78 @@
+# HACKATHON.md
+
+> Shared state for the `/hackathon` skill. Commit it so every teammate and every Claude session sees the same picture. Keep it short. Unknowns are marked `TBD`.
+
+## Event
+- **Name / portal:** BYTE CITY AI Hackathon, RUET CSE Fest 2K27. Mission 01 (online preliminary): "Night Watch". Portal: csefest.ruet.ac.bd/events/hackathon (submission form link TBD (Q1))
+- **Timezone:** Bangladesh Standard Time, UTC+06:00
+- **Start → Deadline:** Thu 10 Dec 2026 18:00 → 22:00 BST (4h). Submissions lock at 22:00: no commits or redeploys after that.
+- **After the deadline:** 48h automated evaluation (until 12 Dec 22:00). **The service must stay up the whole time.** Top 40 announced 14 Dec. Onsite final 1–2 Jan 2027.
+- **Pre-event rules:** n/a (problem released at start). Any language, framework, DB, and "a hand-written parser, a local model or an AI API" are allowed. Participant Guidelines PDF (conduct + submission form) is **not in the zip**: TBD (Q1)
+- **Required for submission:** (1) public HTTPS base URL with `GET /health` + `POST /decide` · (2) GitHub repo, public or shared with the organizer account · (3) explanation video (tie-break only; length/platform TBD (Q1)). **No frontend is judged.**
+
+## Milestones (tick when done)
+- [x] 10% approach and scope locked (due 18:24; done 18:30)
+- [ ] 25% walking skeleton live at a public HTTPS URL: `/health` ok, `/decide` ACKs (due 19:00)
+- [ ] 50% draft submission saved (URL + repo) + engine passes Night 0 locally and live (due 20:00)
+- [ ] 70% feature freeze (from 20:48): bug fixes, tests, video prep only
+- [ ] 85% explanation video uploaded (due 21:24)
+- [ ] Final submission confirmed (target 21:36, deadline 22:00)
+- **Stuck budget** (5% of event time): 12 min
+
+## Judging criteria (automated; 100 marks, check-by-check against expected responses)
+- Facts & features 18 · Rule engine 14 · Concurrency 12 · Out-of-order handling 12 · Consequences (Taka) 12 · Ledger 10 · Idempotency 9 · Validation 7 · Isolation 6
+- Dimension marks = marks × checks passed / checks in dimension. Graded against our own night (one mistake isn't re-counted downstream).
+- Taka score per fraud night = Saved_us / Saved_correct, clamped 0–1. Applying the official rules exactly scores 1.
+- Ranking: total score → total Taka saved → explanation video.
+- Hard limits: `/health` 200 within 90 s; each `/decide` answered within 8 s; uptime 48 h; any non-200/400/409/422 or non-JSON fails all checks on that event.
+
+## Tracks and sponsor prizes targeted
+- Single problem, no tracks. Presented by Pubali Bank PLC; partners Poridhi.io, GOTMYHOST (hosting credits? TBD (Q1)).
+
+## Team
+| Name | Strengths | Owns | Sleep window |
+|---|---|---|---|
+| (solo) + Claude | all | everything; subagents in parallel | n/a (4h event) |
+
+## Idea
+- **One-liner:** For Byte City Bank's risk desk, who rewrite fraud rules in spoken English mid-night, Night Watch is a real-time rule engine that compiles each rule with an LLM into the exact rule language and enforces it with a deterministic, ordered, idempotent ledger. Unlike a pure LLM judge, the LLM only translates; every decision is computed exactly.
+- **The demo flow** (what the grader exercises; the video walks the same path):
+  1. `SESSION_START` → ACK; ruleset compiled in the background
+  2. Out-of-order / duplicate / late events → reordered by seq, gap-timeout give-up, duplicates replayed, late copies get `409 STALE_SEQ`
+  3. `RULES_UPDATE` mid-night → new rules read features over the whole night's history
+  4. Money-out event → pipeline (frozen → funds → rules → hold capacity → freeze → apply) → exact decision, facts, balance
+  5. `ANALYST_VERDICT` → hold released or captured; payee marked as confirmed fraud
+- **"Wow" moment:** a paraphrased English rule the engine has never seen is compiled correctly and decides the next transfer within the 8 s budget.
+- **Seed data:** `Night_Watch_Night_0.json` (night P-03) as the golden replay; our own synthetic nights for the rest.
+
+## Scope
+- **Must (scored):** the full `/decide` contract. Priority by marks and dependency: rule compiler + evaluator + facts/features → ordered per-session processing with gap timeout → ledger/holds/capacity/freeze/verdicts → idempotency + stale/mismatch → strict validation.
+- **Should (only when ahead):** compiler self-check (second compile, compare); read-only "night console" page for the video (UI goes through `/unslop:unslop`).
+- **Won't:** persistence across restarts, multi-worker scaling, auth, any frontend beyond the optional console, any fraud check of our own (spec says it makes answers wrong).
+
+## Stack
+- Service: Python 3.12 + FastAPI + uvicorn, **single worker**, all state in memory, asyncio per-session locks
+- AI: OpenAI (user's key, in `.env` + Railway vars only). Model picked by our compiler eval; default `gpt-4.1`. JSON output, cached by rule text
+- Hosting: Railway (always on), Singapore region. CLI + MCP already signed in
+
+## Status
+- **Phase:** Plan done → Build (Task 1 skeleton)
+- **Clock:** ~13% elapsed at 18:30. Next milestone: skeleton live (due 19:00)
+- **Next action:** Task 1 of `docs/superpowers/plans/2026-12-10-night-watch.md`: scaffold, Railway deploy, GitHub repo (private until submission)
+
+## Links
+- Repo: TBD
+- Live URL: TBD
+- Explanation video: TBD
+- Submission page: TBD (Q1)
+
+## Decisions log
+- [18:20] Provider = OpenAI (user key). Solo build in this session with parallel subagents. Console kept as a Should. Video: no limit found in our docs (Guidelines PDF not provided).
+- [18:30] Design: `docs/superpowers/specs/2026-12-10-night-watch-design.md`. Plan: `docs/superpowers/plans/2026-12-10-night-watch.md`.
+- [18:10] No grilling/idea phase: the problem is fixed. The riskiest part is English → rule compilation, so it's the spine of the plan.
+- [18:10] Always answer ACK for SESSION_START / RULES_UPDATE and compile asynchronously; later events wait on the compile. Reason: the expected answer is always ACK (Rule Language §1.8), and this keeps compile time out of the 8 s budget of the update itself.
+- [18:10] OPEN: the spec doesn't say how to combine several matched non-stop rules. Proposed: most severe decision wins (DECLINE > HOLD > APPROVE); reason_codes = reasons of matched rules in evaluation order, NONE dropped, deduped; ["NONE"] if empty. Behind one config switch. Ask the organizers if there's a Q&A channel.
+- [18:10] UI is not judged. Only an optional console for the video, built with `/unslop:unslop` after the freeze, time-boxed to 25 min.
+
+## Mocks and known issues (disclose in the submission)
+- In-memory state: a restart during the 48 h window loses nights in flight.

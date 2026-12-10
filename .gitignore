@@ -1,0 +1,18 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# organizer materials (not ours to redistribute)
+*.zip
+hackathon_materials/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# test output
+test-results/
+evals/results/raw/
