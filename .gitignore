@@ -16,3 +16,6 @@ __pycache__/
 # test output
 test-results/
 evals/results/raw/
+
+# agent worktrees
+.claude/
