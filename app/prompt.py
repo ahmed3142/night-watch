@@ -709,6 +709,9 @@ Operators
   (without "missing or") -> eq with "value": null; "is not equal to null" -> neq null.
 - "is not equal to" / "is something other than" -> neq. Never write neq as not(eq), and
   never write not_in as not(in).
+- Translate the form that is said, never an equivalent one: "it is not the case that the
+  rail is one of A, B" -> {"not": {"fact": "event.rail", "op": "in", ...}} (not not_in);
+  "whether X is false" -> {"op": "eq", "value": false} (not a not over eq true).
 - "it is not the case that ..." -> {"not": ...} over exactly the whole group it covers
   (if it covers several conditions joined by "both/and" or "either/or", the not wraps that
   all/any group).
