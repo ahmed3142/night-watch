@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 import os
+import random
 import re
 from collections import Counter
 
@@ -53,6 +54,9 @@ def known_fact(name: str) -> bool:
 LLM_TIMEOUT = 6.0      # one call
 RULE_BUDGET = 6.5      # whole compile of one rule (samples + retry)
 MIN_RETRY_TIME = 1.0   # don't start a retry with less than this left
+HEDGE_AFTER = 2.5      # about p95 of one call in the live evals: past it, send a second copy
+TRANSIENT_ERRORS = frozenset({"RateLimitError", "APIConnectionError", "APITimeoutError",
+                              "InternalServerError"})
 
 DEFAULT_MODEL = "gpt-4.1"
 _REASONING_PREFIXES = ("gpt-5", "o1", "o3", "o4")
@@ -267,23 +271,71 @@ def _user_message(text: str) -> str:
     return f"Rule text:\n{text}"
 
 
+async def _hedged_call(msg: str, model: str, timeout: float) -> dict:
+    """One LLM call with a hedge against tail latency ("The Tail at Scale"): if it
+    has not answered within HEDGE_AFTER, send an identical second call and take
+    whichever succeeds first. Raises the last error, or TimeoutError."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    tasks = [asyncio.ensure_future(_llm_json(SYSTEM_PROMPT, msg, model))]
+    hedged = False
+    last_exc: BaseException | None = None
+    try:
+        while tasks:
+            wait = end - loop.time()
+            if not hedged:
+                wait = min(wait, HEDGE_AFTER)
+            if wait <= 0:
+                raise asyncio.TimeoutError
+            done, _ = await asyncio.wait(tasks, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                tasks.remove(t)
+                if t.exception() is None:
+                    return t.result()
+                last_exc = t.exception()
+            if not done:
+                if hedged:
+                    raise asyncio.TimeoutError
+                hedged = True
+                log.info("compile call slow; sending a hedge")
+                tasks.append(asyncio.ensure_future(_llm_json(SYSTEM_PROMPT, msg, model)))
+        raise last_exc if last_exc else asyncio.TimeoutError()
+    finally:
+        for t in tasks:
+            t.cancel()
+
+
 async def _one_sample(text: str, model: str, deadline: float) -> dict | None:
-    """One translation with at most one retry (if time remains). None on failure."""
+    """One translation. Invalid output is retried once with the error; a transient
+    API error (rate limit, connection, 5xx) is retried with backoff and the original
+    message. Never past the deadline. None on failure."""
     loop = asyncio.get_running_loop()
     user = _user_message(text)
     msg = user
-    for attempt in range(2):
+    corrected = False
+    for attempt in range(3):
         remaining = deadline - loop.time()
         if remaining <= 0 or (attempt > 0 and remaining < MIN_RETRY_TIME):
             break
         raw = None
         try:
-            raw = await asyncio.wait_for(_llm_json(SYSTEM_PROMPT, msg, model), min(remaining, LLM_TIMEOUT + 0.5))
+            raw = await _hedged_call(msg, model, min(remaining, LLM_TIMEOUT + 0.5))
             return validate_output(raw)
         except asyncio.TimeoutError:
             log.warning("compile timed out (attempt %d) for %r", attempt + 1, text[:80])
             break
         except Exception as e:  # API error, bad JSON, bad shape
+            if type(e).__name__ in TRANSIENT_ERRORS:
+                pause = min(0.25 * 2 ** attempt + random.uniform(0, 0.25),
+                            max(0.0, deadline - loop.time() - MIN_RETRY_TIME))
+                log.warning("compile attempt %d hit %s; retrying in %.2f s",
+                            attempt + 1, type(e).__name__, pause)
+                msg = user
+                await asyncio.sleep(pause)
+                continue
+            if corrected:
+                break
+            corrected = True
             err = f"{type(e).__name__}: {e}"[:500]
             log.warning("compile attempt %d failed: %s", attempt + 1, err)
             prev = json.dumps(raw, ensure_ascii=False)[:3000] if raw is not None else "(none)"

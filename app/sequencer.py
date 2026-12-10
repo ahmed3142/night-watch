@@ -17,7 +17,7 @@ from app.validate import TYPE_FIELDS
 
 log = logging.getLogger("nightwatch.sequencer")
 
-DEADLINE_S = 7.2  # answer well inside the grader's 8 s timeout
+DEADLINE_S = 6.2  # answer inside the grader's 8 s timeout, leaving ~1.8 s for the network
 MAX_GAP_MS = 5000  # §6.2 says 1500 in every night; never let a config push answers past 8 s
 # §6.2: a late copy arrives at least 4 s after its slot was given up. While the night
 # is busy, an event this far behind a later one is surely such a copy; a merely slow
@@ -64,9 +64,12 @@ class Sequencer:
         self.given_up: list[tuple[int, int]] = []  # (first, last) seq ranges, for logs and tests
         self._arrived = asyncio.Event()
         self._lock = asyncio.Lock()
+        self._pump_task: asyncio.Task | None = None  # strong reference: never garbage-collected mid-run
+        self.last_seen = asyncio.get_event_loop().time()
 
     async def submit(self, ev: dict) -> tuple[int, dict]:
         seq: int = ev["seq"]
+        self.last_seen = asyncio.get_running_loop().time()
         fp = fingerprint(ev)
         if seq in self.done:
             stored_fp, status, body = self.done[seq]
@@ -92,7 +95,7 @@ class Sequencer:
             self.session.prefetch(seq, ev["rules"])  # compile while it waits its turn
         self._arrived.set()
         if not self._lock.locked():
-            loop.create_task(self._pump())
+            self._pump_task = loop.create_task(self._pump())
         return await asyncio.shield(p.future)
 
     def _gap(self) -> float:

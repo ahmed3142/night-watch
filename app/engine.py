@@ -113,6 +113,7 @@ class Session:
         self.timeline: list[dict] = []
         self.rulesets: list[RulesetSlot] = []
         self._prefetched: dict[int, asyncio.Task] = {}
+        self.ended_at: float | None = None  # loop time of SESSION_END, for eviction
         self._compile_fn = compile_fn or _default_compile_fn()
         self._install_ruleset(start_event["seq"], cfg["rules"], fallback=_default_only(cfg["rules"]))
 
@@ -204,6 +205,8 @@ class Session:
                 self._install_ruleset(ev["seq"], ev["rules"], fallback=_default_only(ev["rules"]))
             elif typ == "ANALYST_VERDICT":
                 self._verdict(ev)
+            elif typ == "SESSION_END":
+                self.ended_at = asyncio.get_running_loop().time()
             body = ack_body()
         self.history.append(HistEvent(t, ev))
         self.processed[ev["seq"]] = ev

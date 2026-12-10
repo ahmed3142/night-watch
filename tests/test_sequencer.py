@@ -240,3 +240,23 @@ async def test_http_invalid_does_not_take_turn(client):
     assert (r.status_code, r.json()) == (400, {"error": "INVALID_FIELD"})
     r = await client.post("/decide", json=transfer(2, ts(23, 0), 1, sid="S-I"))
     assert r.status_code == 200 and r.json()["decision"] == "APPROVE"
+
+
+async def test_ended_and_idle_nights_are_evicted(client):
+    st = start([], sid="S-OLD")
+    assert (await client.post("/decide", json=st)).status_code == 200
+    end = {"session_id": "S-OLD", "seq": 2, "type": "SESSION_END", "ts": ts(23, 0), "received_at": ts(23, 0)}
+    assert (await client.post("/decide", json=end)).json()["decision"] == "ACK"
+    st2 = start([], sid="S-LIVE")
+    assert (await client.post("/decide", json=st2)).status_code == 200
+    loop = asyncio.get_running_loop()
+    assert main.evict(loop.time()) == 0  # nothing old enough yet
+    main.SESSIONS["S-OLD"].session.ended_at -= main.ENDED_TTL_S + 1
+    assert main.evict(loop.time()) == 1
+    assert set(main.SESSIONS) == {"S-LIVE"}
+    main.SESSIONS["S-LIVE"].last_seen -= main.IDLE_TTL_S + 1
+    assert main.evict(loop.time()) == 1 and not main.SESSIONS
+    r = await client.post("/decide", json=transfer(3, ts(23, 1), 10, sid="S-OLD"))
+    assert (r.status_code, r.json()) == (400, {"error": "UNKNOWN_SESSION"})
+    stats = (await client.get("/api/stats")).json()
+    assert stats["evicted"] >= 2 and "rss_mb" in stats and stats["requests"] >= 4
