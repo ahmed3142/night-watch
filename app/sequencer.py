@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass
 
 from app.engine import Session
+from app.model import MONEY, ack_body
 
 log = logging.getLogger("nightwatch.sequencer")
 
@@ -33,6 +34,13 @@ class Pending:
     ev: dict
     future: asyncio.Future
     deadline: float
+    arrived: float
+
+
+def _fallback_body(ev: dict) -> dict:
+    if ev.get("type") in MONEY:
+        return {"decision": "APPROVE", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
+    return ack_body()
 
 
 class Sequencer:
@@ -60,7 +68,8 @@ class Sequencer:
             return STALE
 
         loop = asyncio.get_running_loop()
-        p = Pending(fp, ev, loop.create_future(), loop.time() + DEADLINE_S)
+        now = loop.time()
+        p = Pending(fp, ev, loop.create_future(), now + DEADLINE_S, now)
         self.pending[seq] = p
         self._arrived.set()
         if not self._lock.locked():
@@ -78,15 +87,17 @@ class Sequencer:
                         status, body = await self.session.process(p.ev, p.deadline)
                     except Exception:  # never let one bad event stall the night
                         log.exception("process failed: %s seq %s", self.session.session_id, seq)
-                        status, body = 200, {"decision": "APPROVE", "reason_codes": ["NONE"],
-                                             "matched_rules": [], "actions": []}
+                        status, body = 200, _fallback_body(p.ev)
                     self.done[seq] = (p.fp, status, body)
                     del self.pending[seq]
                     self.next_seq = seq + 1
                     if not p.future.done():
                         p.future.set_result((status, body))
                 elif self.pending:
-                    give_up_at = loop.time() + self.session.gap_timeout_ms / 1000
+                    # The gap was known from the moment the earliest waiting event
+                    # arrived; every missing seq before it times out together.
+                    first = min(q.arrived for q in self.pending.values())
+                    give_up_at = first + self.session.gap_timeout_ms / 1000
                     while seq not in self.pending:
                         remaining = give_up_at - loop.time()
                         if remaining <= 0:
