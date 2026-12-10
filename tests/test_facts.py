@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from app.facts import FactContext, make_resolver
+from app.facts import FEATURES, FactContext, is_graded_fact, make_resolver
 from app.model import DHAKA, HistEvent, parse_ts
 
 FIXTURE = Path(__file__).parent / "fixtures" / "night0.json"
@@ -295,3 +295,235 @@ def test_empty_counts_are_zero():
     assert r("f.out_count_10m") == 0
     assert r("f.failed_logins_45m") == 0
     assert r("f.dev_big_60m") == 0
+
+
+# ---------------------------------------------------------------- mins since
+
+def test_mins_floor():
+    assert R(transfer(m=1), [transfer(m=0, s=1)])("f.mins_since_out") == 0   # 59 s
+    assert R(transfer(m=1, s=1), [transfer(m=0)])("f.mins_since_out") == 1  # 61 s
+    assert R(transfer(m=2), [transfer(m=0)])("f.mins_since_out") == 2       # exactly 120 s
+
+
+def test_mins_since_uses_latest_matching():
+    hist = [login(m=-50, success=True), login(m=-30, success=False), login(m=-10, success=True),
+            login(m=-5, success=False, cid="C-2"), login(m=-3, success=None)]
+    r = R(transfer(), hist)
+    assert r("f.mins_since_login") == 10
+    assert r("f.mins_since_fail") == 30
+    hist = [sim_swap(m=-90), sim_swap(m=-20), sim_swap(m=-1, cid="C-2"),
+            device_change(m=-7), reset(m=-200), reset(m=-4, cid="C-2")]
+    r = R(cashout(), hist)
+    assert r("f.mins_since_sim_swap") == 20
+    assert r("f.mins_since_device_change") == 7
+    assert r("f.mins_since_reset") == 200               # no window
+    assert r("f.mins_since_out") is None
+    assert R(card(), [cashout(m=-3), card(m=-9, account="A-2")])("f.mins_since_out") == 3
+
+
+# ---------------------------------------------------------------- latest field
+
+def test_last_memo():
+    hist = [transfer(m=-10, memo="rent"), transfer(m=-5)]
+    assert R(transfer(), hist)("f.last_memo") is None
+    hist = [transfer(m=-10, memo="rent"), transfer(m=-5, memo=None)]
+    assert R(transfer(), hist)("f.last_memo") is None
+    hist = [transfer(m=-10, memo="rent"), transfer(m=-5, memo="")]
+    assert R(transfer(), hist)("f.last_memo") == ""
+    hist = [transfer(m=-10, memo="rent"), transfer(m=-5, memo="gift", account="A-2"),
+            cashout(m=-1, memo="cash")]
+    r = R(transfer(), hist)
+    assert r("f.last_memo") == "rent"
+    assert r("f.last_out_memo") == "cash"
+    assert R(transfer())("f.last_memo") is None
+
+
+def test_last_reset_method_and_new_device():
+    hist = [reset(m=-30, method="SMS_OTP"), reset(m=-10, method="CALL_CENTER"),
+            reset(m=-1, cid="C-2", method="EMAIL"),
+            device_change(m=-20, new="D-7"), device_change(m=-2, new="D-8", cid="C-2")]
+    r = R(transfer(), hist)
+    assert r("f.last_reset_method") == "CALL_CENTER"
+    assert r("f.new_device") == "D-7"
+    nodev = device_change(m=-1)
+    del nodev["new_device_id"]
+    assert R(transfer(), [device_change(m=-20, new="D-7"), nodev])("f.new_device") is None
+    assert R(transfer())("f.last_reset_method") is None
+
+
+# ---------------------------------------------------------------- sums
+
+def test_cust_amt_skips_logins():
+    hist = [login(m=-2), login(m=-1, success=True), transfer(m=-3, amount=700)]
+    assert R(transfer(), hist)("f.cust_amt_60m") == 700
+
+
+def test_cust_amt_keyed_by_customer():
+    hist = [transfer(m=-3, amount=700), transfer(m=-4, amount=50, account="A-9"),
+            transfer(m=-5, amount=1, cid="C-2"), cashout(m=-1, amount=99), transfer(m=-61, amount=5)]
+    assert R(cashout(), hist)("f.cust_amt_60m") == 750
+
+
+def test_out_sums():
+    hist = [transfer(m=-1, amount=100), cashout(m=-14, amount=200), card(m=-29, amount=400),
+            bill(m=-59, amount=800), transfer(m=-89, amount=1600), transfer(m=-91, amount=3200),
+            transfer(m=-2, amount=6400, account="A-2"), login(m=-3)]
+    r = R(card(amount=5), hist)
+    assert r("f.out_sum_15m") == 300
+    assert r("f.out_sum_30m") == 700
+    assert r("f.out_sum_60m") == 1500
+    assert r("f.out_sum_90m") == 3100
+    assert r("f.out_sum_30m_inc") == 705                # current card payment counts
+    assert r("f.out_sum_45m") is None                   # window not defined
+
+
+def test_out_new_sum_90m():
+    no_fs = transfer(m=-3, amount=40)
+    del no_fs["counterparty"]["first_seen"]
+    hist = [transfer(m=-1, amount=10, first_seen=None), transfer(m=-2, amount=20, first_seen="2026-01-01"),
+            no_fs, cashout(m=-4, amount=80), transfer(m=-91, amount=160)]
+    assert R(transfer(amount=5000), hist)("f.out_new_sum_90m") == 50
+
+
+# ---------------------------------------------------------------- max
+
+def test_max_amounts():
+    hist = [transfer(m=-1, amount=300), transfer(m=-59, amount=900), transfer(m=-61, amount=5000),
+            transfer(m=-2, amount=7000, account="A-2"), cashout(m=-3, amount=8000)]
+    assert R(transfer(amount=99999), hist)("f.tr_max_60m") == 900
+    hist = [cashout(m=-1, amount=100), cashout(m=-45, amount=400), cashout(m=-46, amount=900)]
+    assert R(cashout(amount=99999), hist)("f.cash_max_45m") == 400
+    hist = [card(m=-1, amount=100), card(m=-30, amount=250), card(m=-31, amount=900)]
+    r = R(card(amount=50), hist)
+    assert r("f.card_max_30m") == 250
+    assert r("f.card_max_120m") == 900
+
+
+def test_card_max_120m_includes_current():
+    assert R(card(amount=1234))("f.card_max_120m") == 1234
+    assert R(card(amount=1234))("f.card_max_30m") is None
+    assert R(card(amount=1234), [card(m=-5, amount=99)])("f.card_max_120m") == 1234
+    assert R(card(amount=10), [card(m=-5, amount=99)])("f.card_max_120m") == 99
+
+
+def test_empty_values():
+    r = R(transfer())
+    assert r("f.tr_max_60m") is None
+    assert r("f.out_count_10m") == 0
+    assert r("f.mins_since_out") is None
+    assert r("f.out_sum_60m") == 0
+    assert r("f.payers_60m") == 0
+    assert r("f.last_out_memo") is None
+    assert r("f.cash_max_45m") is None
+    assert R(cashout())("f.cust_amt_60m") == 0
+
+
+# ---------------------------------------------------------------- distinct
+
+def test_current_counts_flags():
+    ev = transfer(amount=4321, payee="X-7")
+    r = R(ev)
+    assert r("f.senders_15m") == 1
+    assert r("f.senders_to_cp_60m") == 1
+    assert r("f.cp_senders_30m") == 1
+    assert r("f.payers_60m") == 0
+    assert r("f.out_sum_30m_inc") == 4321
+
+
+def test_payee_senders():
+    hist = [transfer(m=-1, account="A-2", payee="X-7"), transfer(m=-2, account="A-2", payee="X-7"),
+            transfer(m=-14, account="A-3", payee="X-7"), transfer(m=-29, account="A-4", payee="X-7"),
+            transfer(m=-59, account="A-5", payee="X-7"), transfer(m=-61, account="A-6", payee="X-7"),
+            transfer(m=-3, account="A-8", payee="X-8")]
+    r = R(transfer(account="A-1", payee="X-7"), hist)
+    assert r("f.payers_60m") == 4                       # A-2, A-3, A-4, A-5
+    assert r("f.senders_15m") == 3                      # A-2, A-3 + current A-1
+    assert r("f.cp_senders_30m") == 4                   # A-2, A-3, A-4 + current
+    assert r("f.senders_to_cp_60m") == 5                # A-2..A-5 + current
+    # the current sender already in the window is not double counted
+    r = R(transfer(account="A-2", payee="X-7"), hist)
+    assert r("f.senders_15m") == 2
+
+
+def test_agents_90m_includes_current():
+    hist = [cashout(m=-1, agent="AG-1"), cashout(m=-89, agent="AG-2"), cashout(m=-91, agent="AG-3"),
+            cashout(m=-2, agent="AG-4", account="A-2")]
+    assert R(cashout(agent="AG-5"), hist)("f.agents_90m") == 3
+    assert R(cashout(agent="AG-1"), hist)("f.agents_90m") == 2
+    assert R(cashout(agent="AG-5"))("f.agents_90m") == 1
+    # a transfer does not qualify itself, but still sees the account's cash-outs
+    assert R(transfer(), hist)("f.agents_90m") == 2
+
+
+def test_include_current_needs_right_type():
+    assert R(login())("f.out_sum_30m_inc") is None      # login has no account_id key
+    assert R(bill(amount=77))("f.out_sum_30m_inc") == 77
+    assert R(transfer(amount=1))("f.card_max_120m") is None  # no card key
+
+
+def test_distinct_values_of_different_types_differ():
+    hist = [cashout(m=-1, agent="1"), cashout(m=-2, agent=1), cashout(m=-3, agent=True),
+            cashout(m=-4, agent=1), cashout(m=-5, agent=None)]
+    assert R(transfer(), hist)("f.agents_90m") == 3
+
+
+def test_device_distincts():
+    hist = [login(m=-1, cid="C-1", device="D-1"), transfer(m=-2, cid="C-2", device="D-1"),
+            login(m=-3, cid="C-3", device="D-1", success=True), login(m=-4, cid="C-4", device="D-2"),
+            cashout(m=-5, cid="C-5", device_id="D-1"), login(m=-61, cid="C-6", device="D-1")]
+    assert R(transfer(device="D-1"), hist)("f.dev_people_60m") == 3
+    hist = [login(m=-1, device="D-1"), login(m=-2, device="D-2"), login(m=-3, device="D-1"),
+            transfer(m=-4, device="D-3"), login(m=-5, device="D-4", cid="C-2"), login(m=-61, device="D-5")]
+    assert R(cashout(), hist)("f.devices_60m") == 2
+
+
+# ---------------------------------------------------------------- resolver plumbing
+
+def test_resolver_memoizes():
+    history = H([transfer(m=-1)])
+    r = make_resolver(transfer(), parse_ts(at()), history, FactContext(0, set()))
+    assert r("f.out_count_10m") == 1
+    history.append(HistEvent(parse_ts(at()), transfer()))
+    assert r("f.out_count_10m") == 1
+
+
+def test_is_graded_fact():
+    assert is_graded_fact("f.failed_logins_45m") is True
+    assert is_graded_fact("f.failed_logins_50m") is False
+    assert is_graded_fact("event.amount") is False
+    assert is_graded_fact("UNDEFINED") is False
+    assert is_graded_fact("account.balance") is True
+    for name in ("txn.hour", "txn.geo_is_home", "txn.amount_pct_of_monthly_avg",
+                 "counterparty.is_new", "counterparty.first_seen_days",
+                 "counterparty.confirmed_fraud", "counterparty.mins_since_beneficiary_add"):
+        assert is_graded_fact(name) is True, name
+    for n in (20, 30, 45, 60):
+        assert is_graded_fact(f"f.failed_logins_{n}m")
+    for n in (10, 15, 20, 25, 30):
+        assert is_graded_fact(f"f.out_count_{n}m")
+    for n in (15, 30, 60, 90):
+        assert is_graded_fact(f"f.out_sum_{n}m")
+    for name in ("f.out_count_60m", "f.out_sum_45m", "f.failed_logins_25m", "f.failed_30m",
+                 "f.out_sum_30m_inc_x", "", "f.", "counterparty.bank"):
+        assert is_graded_fact(name) is False, name
+
+
+def test_feature_table_matches_keyword_table():
+    expected = {
+        "f.agents_90m", "f.bills_20m", "f.card_30m", "f.card_cnt_5m", "f.card_count_10m",
+        "f.card_max_120m", "f.card_max_30m", "f.card_txn_15m", "f.cash_count_60m",
+        "f.cash_max_45m", "f.cashouts_10m", "f.cp_senders_30m", "f.cust_amt_60m", "f.dev_big_60m",
+        "f.dev_fail_30m", "f.dev_people_60m", "f.devices_60m", "f.failed_25m",
+        "f.failed_logins_20m", "f.failed_logins_30m", "f.failed_logins_45m", "f.failed_logins_60m",
+        "f.last_memo", "f.last_out_memo", "f.last_reset_method", "f.mins_since_device_change",
+        "f.mins_since_fail", "f.mins_since_login", "f.mins_since_out", "f.mins_since_reset",
+        "f.mins_since_sim_swap", "f.new_device", "f.out_cnt_60m", "f.out_count_10m",
+        "f.out_count_15m", "f.out_count_20m", "f.out_count_25m", "f.out_count_30m",
+        "f.out_new_sum_90m", "f.out_sum_30m_inc", "f.out_sum_15m", "f.out_sum_30m",
+        "f.out_sum_60m", "f.out_sum_90m", "f.payers_60m", "f.senders_15m", "f.senders_to_cp_60m",
+        "f.small_card_10m", "f.tr_max_60m",
+    }
+    assert set(FEATURES) == expected
+    inc = {name for name, spec in FEATURES.items() if spec.include_current}
+    assert inc == {"f.agents_90m", "f.card_max_120m", "f.cp_senders_30m", "f.out_sum_30m_inc",
+                   "f.senders_15m", "f.senders_to_cp_60m"}
