@@ -167,7 +167,10 @@ def run_rules(rs: CompiledRuleset, resolve: Resolve) -> RuleResult:
         return RuleResult(rs.default_decision, [rs.default_reason], [], False)
 
     decision = _combine([r.decision for r in matched])
-    reasons = list(dict.fromkeys(r.reason for r in matched if r.reason != "NONE"))
+    # Organizers' clarification: reasons come only from the matched rules whose
+    # decision is the winning one (deduped, NONE dropped).
+    reasons = list(dict.fromkeys(r.reason for r in matched
+                                 if r.decision == decision and r.reason != "NONE"))
     freeze = decision == "DECLINE" and any(
         r.decision == "DECLINE" and r.freeze is True for r in matched)
     return RuleResult(
