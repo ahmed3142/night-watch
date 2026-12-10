@@ -47,12 +47,13 @@ class RulesetSlot:
     fact_names: list[str] = field(default_factory=list)
 
 
-def _default_only(raw: dict) -> CompiledRuleset:
-    d = raw.get("default") or {}
+def _default_only(raw: Any) -> CompiledRuleset:
+    raw = raw if isinstance(raw, dict) else {}
+    d = raw.get("default") if isinstance(raw.get("default"), dict) else {}
     return CompiledRuleset(
         version=str(raw.get("version", "")),
-        default_decision=d.get("decision", "APPROVE"),
-        default_reason=d.get("reason", "NONE"),
+        default_decision=d.get("decision") or "APPROVE",
+        default_reason=d.get("reason") or "NONE",
         rules=(),
     )
 
@@ -111,15 +112,22 @@ class Session:
         self.confirmed_fraud: set[str] = set()
         self.timeline: list[dict] = []
         self.rulesets: list[RulesetSlot] = []
+        self._prefetched: dict[int, asyncio.Task] = {}
         self._compile_fn = compile_fn or _default_compile_fn()
         self._install_ruleset(start_event["seq"], cfg["rules"], fallback=_default_only(cfg["rules"]))
 
     # ---------------------------------------------------------------- rules
     def _install_ruleset(self, seq: int, raw: dict, fallback: CompiledRuleset) -> None:
-        task = asyncio.get_running_loop().create_task(self._compile(raw))
+        task = self._prefetched.pop(seq, None) or asyncio.get_running_loop().create_task(self._compile(raw))
         slot = RulesetSlot(seq=seq, raw=raw, task=task, fallback=fallback)
         task.add_done_callback(lambda t, s=slot: self._on_compiled(s, t))
         self.rulesets.append(slot)
+
+    def prefetch(self, seq: int, raw: dict) -> None:
+        """Start compiling a RULES_UPDATE as soon as it arrives; _install_ruleset
+        adopts the task when the update's turn comes."""
+        if seq not in self._prefetched:
+            self._prefetched[seq] = asyncio.get_running_loop().create_task(self._compile(raw))
 
     async def _compile(self, raw: dict) -> CompiledRuleset:
         # Inside the task, so even a compile_fn that raises before awaiting
@@ -160,7 +168,11 @@ class Session:
                 try:
                     if remaining <= 0:
                         raise TimeoutError
-                    await asyncio.wait_for(asyncio.shield(slot.task), remaining)
+                    if not slot.task.done():
+                        await asyncio.wait_for(asyncio.shield(slot.task), remaining)
+                except asyncio.CancelledError:
+                    if not slot.task.cancelled():
+                        raise  # we were cancelled ourselves
                 except Exception:
                     pass
                 if slot.task.done():

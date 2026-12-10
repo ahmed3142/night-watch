@@ -84,7 +84,7 @@ async def test_several_lost_seqs_give_up_together():
     status, _ = await sq.submit(transfer(7, ts(23, 6), 10))  # 2..6 never arrive
     waited = loop.time() - t0
     assert status == 200 and 0.18 <= waited < 0.4
-    assert sq.given_up == {2, 3, 4, 5, 6}
+    assert sq.given_up == [(2, 6)]
 
 
 async def test_gap_counts_from_first_waiting_arrival():
@@ -95,7 +95,7 @@ async def test_gap_counts_from_first_waiting_arrival():
                                   later(0.2, sq.submit(transfer(3, ts(23, 2), 10))))
     assert r3[0] == r4[0] == 200
     assert loop.time() - t0 < 0.45  # not 0.2 + 0.3 per missing seq
-    assert sq.given_up == {2}
+    assert sq.given_up == [(2, 2)]
 
 
 async def test_compile_wait_ends_by_earliest_queued_deadline(monkeypatch):
@@ -121,6 +121,66 @@ async def test_compile_wait_ends_by_earliest_queued_deadline(monkeypatch):
                                   later(0.3, timed(transfer(2, ts(23, 1), 10))))
     assert r2[0] == r3[0] == 200
     assert times[3] < 0.75  # seq 3 arrived first; its 0.6 s budget bounds the wait
+
+
+async def test_huge_seq_gives_up_in_one_step():
+    sq = await new_seq(gap_ms=50)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    status, _ = await sq.submit(transfer(10**12, ts(23, 2), 10))
+    assert status == 200 and loop.time() - t0 < 0.5
+    assert sq.given_up == [(2, 10**12 - 1)]
+    assert await sq.submit(transfer(5, ts(23, 1), 10)) == (409, {"error": "STALE_SEQ"})
+
+
+async def test_late_copy_is_stale_while_night_is_busy():
+    """A missing slot times out one gap after a later event arrived, even when the
+    night is still busy on an earlier event (here: a money event waiting for a slow
+    compile), so its late copy gets STALE_SEQ, not a fresh answer."""
+    gate = asyncio.Event()
+
+    async def slow(raw):
+        await gate.wait()
+        return await stub_compiler({})(raw)
+
+    st = start([rule("H")], gap_ms=100)
+    sq = Sequencer(Session(st, compile_fn=slow))
+    assert (await sq.submit(st))[0] == 200
+    busy = asyncio.ensure_future(sq.submit(transfer(2, ts(23, 1), 10)))  # waits on the compile
+    later_ev = asyncio.ensure_future(sq.submit(sim_swap(4, ts(23, 3))))  # seq 3 is lost
+    await asyncio.sleep(0.25)
+    assert await sq.submit(transfer(3, ts(23, 2), 10)) == (409, {"error": "STALE_SEQ"})
+    gate.set()
+    assert (await busy)[0] == 200 and (await later_ev)[0] == 200
+    assert [h.ev["seq"] for h in sq.session.history] == [1, 2, 4]
+
+
+async def test_rules_update_compiles_on_arrival():
+    calls = []
+    st = start([rule("H")], gap_ms=300)
+    sq = Sequencer(Session(st, compile_fn=stub_compiler(HOLD_TABLE, calls)))
+    assert (await sq.submit(st))[0] == 200
+    upd = {"session_id": "S-T", "seq": 3, "type": "RULES_UPDATE", "ts": ts(23, 0), "received_at": ts(23, 0),
+           "rules": {"version": "2", "default": {"decision": "APPROVE", "reason": "NONE"}, "rules": [rule("H")]}}
+    fut = asyncio.ensure_future(sq.submit(upd))  # seq 2 is missing: it waits a gap
+    await asyncio.sleep(0.05)
+    assert len(calls) == 2  # already compiling while it waits its turn
+    assert (await fut)[0] == 200
+    assert len(calls) == 2  # adopted, not compiled twice
+
+
+async def test_duplicate_ignores_unlisted_fields_and_null_optional():
+    sq = await new_seq()
+    ev = transfer(2, ts(23, 1), 10)
+    ev.pop("memo", None)
+    first = await sq.submit(ev)
+    again = copy.deepcopy(ev)
+    again["x_trace"] = "abc"
+    again["memo"] = None
+    assert await sq.submit(again) == first
+    changed = copy.deepcopy(ev)
+    changed["amount"] = 11
+    assert await sq.submit(changed) == (409, {"error": "PAYLOAD_MISMATCH"})
 
 
 async def test_rush_of_30_concurrent_debits_never_overdraws():
