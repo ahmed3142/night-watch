@@ -64,9 +64,12 @@ class Sequencer:
         self.given_up: list[tuple[int, int]] = []  # (first, last) seq ranges, for logs and tests
         self._arrived = asyncio.Event()
         self._lock = asyncio.Lock()
+        self._pump_task: asyncio.Task | None = None  # strong reference: never garbage-collected mid-run
+        self.last_seen = asyncio.get_event_loop().time()
 
     async def submit(self, ev: dict) -> tuple[int, dict]:
         seq: int = ev["seq"]
+        self.last_seen = asyncio.get_running_loop().time()
         fp = fingerprint(ev)
         if seq in self.done:
             stored_fp, status, body = self.done[seq]
@@ -92,7 +95,7 @@ class Sequencer:
             self.session.prefetch(seq, ev["rules"])  # compile while it waits its turn
         self._arrived.set()
         if not self._lock.locked():
-            loop.create_task(self._pump())
+            self._pump_task = loop.create_task(self._pump())
         return await asyncio.shield(p.future)
 
     def _gap(self) -> float:
