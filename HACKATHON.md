@@ -14,8 +14,8 @@
 - [x] 10% approach and scope locked (due 18:24; done 18:30)
 - [x] 25% walking skeleton live at a public HTTPS URL: `/health` ok, `/decide` ACKs (due 19:00; done 18:39)
 - [ ] 50% draft submission saved (URL + repo) + engine passes Night 0 locally and live (due 20:00). Engine part done 18:57: Night 0 7/7 live with the real compiler. Waiting: user saves the draft in the portal
-- [ ] 70% feature freeze (from 20:48): bug fixes, tests, video prep only
-- [ ] 85% explanation video uploaded (due 21:24)
+- [x] 70% feature freeze (from 20:48): bug fixes, tests, video prep only
+- [ ] 85% explanation video uploaded (due 21:24). Rendered 20:44 (demo-video/out/night-watch.mp4, 1:57, PR #16); waiting: user uploads it
 - [ ] Final submission confirmed (target 21:36, deadline 22:00)
 - **Stuck budget** (5% of event time): 12 min
 
@@ -58,7 +58,7 @@
 ## Status
 - **Phase:** Build complete → Test & harden (ahead of the clock)
 - **Clock:** ~44% elapsed at 19:45. All Musts and both Shoulds are built, merged (PRs #1–#11) and deployed. 391 tests pass. Night 0 7/7 live; the demo night behaves as designed.
-- **Next action:** user saves the draft submission (URL + repo; repo must be public or shared with the organizer). Then hardening until the 20:48 freeze, then the video.
+- **Next action (21:01):** user adds OpenAI credits (the key is out of credit), makes the repo public or shares it, uploads the video, and submits the URL, repo and video before 22:00. No more deploys after the audit-round-3 deploy (21:00).
 
 ## Links
 - Repo: https://github.com/ahmed3142/night-watch (private until submission)
@@ -73,6 +73,7 @@
 - [18:10] Always answer ACK for SESSION_START / RULES_UPDATE and compile asynchronously; later events wait on the compile. Reason: the expected answer is always ACK (Rule Language §1.8), and this keeps compile time out of the 8 s budget of the update itself.
 - [18:10] OPEN: the spec doesn't say how to combine several matched non-stop rules. Proposed: most severe decision wins (DECLINE > HOLD > APPROVE); reason_codes = reasons of matched rules in evaluation order, NONE dropped, deduped; ["NONE"] if empty. Behind one config switch. Ask the organizers if there's a Q&A channel.
 - [19:45] Hardening round (user asked for an industry-level re-audit): 3 independent audits (HTTP contract, pipeline, 48 h reliability) → PRs #13–#14. Fixed: huge-seq stall (found by fuzz), deadline propagation, late copies while busy, compile on arrival, fingerprint per §7.2, crash-proof facts, ASCII responses; added hedged LLM calls, transient retries, 6.2 s budget, stats/slow logs, eviction, pinned deps. Fuzz + load tests added; live 15 nights 0 wrong.
+- [21:00] Audit round 3 (external audit.zip) → PR #17, deployed. The OpenAI key ran out of credits (C1). Fixes: background recompile of failed rules, a seed cache (49 eval + 188 live compiles) so known texts need no LLM, a global LLM concurrency cap, fail-fast on exhausted quota, no hedging after a 429, rule/text/body caps, gap jitter slack, a 3.25 s late-copy margin, a hard 7.2 s answer cap, compiler stats, nested-field fingerprint, optional console token. 424 tests plus the auditor's 99 pass; Night 0 7/7 live with zero LLM calls.
 - [19:40] User's Mac ran low on RAM: stopped local test servers and Docker Desktop (maltashop containers stopped, not removed). Heavy checks run against the live service from now on.
 - [18:55] Compiler model = gpt-4.1, NW_SAMPLES=1: 49/49 golden cases in every live run, p50 1.1 s (evals/results.md). gpt-5.4 also 49/49 but slower; mini models 46–48/49.
 - [18:55] Spec-conformance review fixes merged (PR #9): event.* whitelist per event type (§7.2/§7.3), all missing seqs give up together, compiler failure never 500s.
