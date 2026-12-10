@@ -12,8 +12,8 @@
 
 ## Milestones (tick when done)
 - [x] 10% approach and scope locked (due 18:24; done 18:30)
-- [ ] 25% walking skeleton live at a public HTTPS URL: `/health` ok, `/decide` ACKs (due 19:00)
-- [ ] 50% draft submission saved (URL + repo) + engine passes Night 0 locally and live (due 20:00)
+- [x] 25% walking skeleton live at a public HTTPS URL: `/health` ok, `/decide` ACKs (due 19:00; done 18:39)
+- [ ] 50% draft submission saved (URL + repo) + engine passes Night 0 locally and live (due 20:00). Engine part done 18:57: Night 0 7/7 live with the real compiler. Waiting: user saves the draft in the portal
 - [ ] 70% feature freeze (from 20:48): bug fixes, tests, video prep only
 - [ ] 85% explanation video uploaded (due 21:24)
 - [ ] Final submission confirmed (target 21:36, deadline 22:00)
@@ -56,13 +56,13 @@
 - Hosting: Railway (always on), Singapore region. CLI + MCP already signed in
 
 ## Status
-- **Phase:** Plan done → Build (Task 1 skeleton)
-- **Clock:** ~13% elapsed at 18:30. Next milestone: skeleton live (due 19:00)
-- **Next action:** Task 1 of `docs/superpowers/plans/2026-12-10-night-watch.md`: scaffold, Railway deploy, GitHub repo (private until submission)
+- **Phase:** Build complete → Test & harden (ahead of the clock)
+- **Clock:** ~24% elapsed at 18:58. All Musts and both Shoulds are built, merged (PRs #1–#11) and deployed. 391 tests pass. Night 0 7/7 live; the demo night behaves as designed.
+- **Next action:** user saves the draft submission (URL + repo; repo must be public or shared with the organizer). Then hardening until the 20:48 freeze, then the video.
 
 ## Links
-- Repo: TBD
-- Live URL: TBD
+- Repo: https://github.com/ahmed3142/night-watch (private until submission)
+- Live URL: https://night-watch-production-3aad1bb7.up.railway.app (console at `/`)
 - Explanation video: TBD
 - Submission page: TBD (Q1)
 
@@ -72,6 +72,8 @@
 - [18:10] No grilling/idea phase: the problem is fixed. The riskiest part is English → rule compilation, so it's the spine of the plan.
 - [18:10] Always answer ACK for SESSION_START / RULES_UPDATE and compile asynchronously; later events wait on the compile. Reason: the expected answer is always ACK (Rule Language §1.8), and this keeps compile time out of the 8 s budget of the update itself.
 - [18:10] OPEN: the spec doesn't say how to combine several matched non-stop rules. Proposed: most severe decision wins (DECLINE > HOLD > APPROVE); reason_codes = reasons of matched rules in evaluation order, NONE dropped, deduped; ["NONE"] if empty. Behind one config switch. Ask the organizers if there's a Q&A channel.
+- [18:55] Compiler model = gpt-4.1, NW_SAMPLES=1: 49/49 golden cases in every live run, p50 1.1 s (evals/results.md). gpt-5.4 also 49/49 but slower; mini models 46–48/49.
+- [18:55] Spec-conformance review fixes merged (PR #9): event.* whitelist per event type (§7.2/§7.3), all missing seqs give up together, compiler failure never 500s.
 - [18:10] UI is not judged. Only an optional console for the video, built with `/unslop:unslop` after the freeze, time-boxed to 25 min.
 
 ## Mocks and known issues (disclose in the submission)
