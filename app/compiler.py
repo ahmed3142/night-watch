@@ -447,9 +447,55 @@ async def _translate(text: str, model: str, samples: int) -> dict | None:
     return valid[keys.index(best)] if n >= 2 else valid[0]
 
 
+_LITERAL_RE = re.compile(r'"([^"]*)"|“([^”]*)”')
+
+
+def _fold(v: str) -> str:
+    return re.sub(r"\s+", "", v).casefold()
+
+
+def restore_literals(text: str, when):
+    """Rule Language §1.7: quoted values are exact (case, spacing, Bangla kept). If
+    the model changed one ("grocery" -> "GROCERY", "60 +" -> "60+"), put the quoted
+    literal back: a string value that is not a literal but folds to exactly one."""
+    lits = {a if a or not b else b for a, b in _LITERAL_RE.findall(text or "")}
+    if not lits:
+        return when
+    by_fold: dict[str, set[str]] = {}
+    for lit in lits:
+        by_fold.setdefault(_fold(lit), set()).add(lit)
+
+    def fix(v):
+        if isinstance(v, str) and v not in lits:
+            cands = by_fold.get(_fold(v), set())
+            if len(cands) == 1:
+                return next(iter(cands))
+        return v
+
+    def walk(c):
+        if not isinstance(c, dict):
+            return c
+        if "all" in c or "any" in c:
+            k = "all" if "all" in c else "any"
+            return {k: [walk(x) for x in c[k]]}
+        if "not" in c:
+            return {"not": walk(c["not"])}
+        c = dict(c)
+        if isinstance(c.get("value"), list):
+            c["value"] = [fix(x) for x in c["value"]]
+        else:
+            c["value"] = fix(c.get("value"))
+        return c
+    return walk(when)
+
+
 def _apply_outcome(text: str, res: dict) -> dict:
     o = outcome_from_text(text)
     res = dict(res)
+    fixed = restore_literals(text, res["when"])
+    if fixed != res["when"]:
+        log.warning("restored quoted literal(s) for %r", text[:80])
+        res["when"] = fixed
     for k in ("decision", "reason", "stop"):
         if o[k] is not None and o[k] != res[k]:
             log.warning("outcome %s: llm=%r text=%r for %r", k, res[k], o[k], text[:80])

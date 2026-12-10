@@ -212,8 +212,17 @@ def test_severity_combine():
     res = run_rules(rs, R({}))
     assert evaluator.COMBINE_MODE == "SEVERITY"
     assert res.decision == "DECLINE"
-    assert res.reason_codes == ["ACCOUNT_TAKEOVER", "MULE_ACTIVITY"]
+    assert res.reason_codes == ["MULE_ACTIVITY"]  # only the winning DECLINE rule's reason
     assert res.matched_rules == ["R1", "R2", "R3"]
+
+
+def test_reasons_only_from_winning_decision():
+    rs = ruleset(rule("R1", 10, "HOLD", "MULE_ACTIVITY"), rule("R2", 20, "DECLINE", "ACCOUNT_TAKEOVER"),
+                 rule("R3", 30, "DECLINE", "CARD_TESTING"), rule("R4", 40, "APPROVE", "DORMANT_REACTIVATION"))
+    res = run_rules(rs, R({}))
+    assert res.decision == "DECLINE"
+    assert res.reason_codes == ["ACCOUNT_TAKEOVER", "CARD_TESTING"]
+    assert res.matched_rules == ["R1", "R2", "R3", "R4"]
 
 
 def test_reasons_dedup_and_none_only():

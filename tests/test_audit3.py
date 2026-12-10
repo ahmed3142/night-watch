@@ -281,3 +281,21 @@ def test_retries_cover_the_whole_night(monkeypatch):
     delays = list(Session._retry_delays())
     assert sum(delays) >= engine.RETRY_FOR_S
     assert max(delays) <= engine.RETRY_EVERY_S
+
+
+def test_quoted_literals_are_restored_exactly():
+    t = 'If the merchant\'s category is "grocery" and the age band is one of "60 +", "46-59", hold it.'
+    when = {"all": [{"fact": "event.merchant.category", "op": "eq", "value": "GROCERY"},
+                    {"fact": "event.customer.age_band", "op": "in", "value": ["60+", "46-59"]}]}
+    got = compiler.restore_literals(t, when)
+    assert got["all"][0]["value"] == "grocery"
+    assert got["all"][1]["value"] == ["60 +", "46-59"]
+
+
+def test_unquoted_enums_untouched():
+    t = "If the customer is one of our elderly customers, hold it."
+    when = {"fact": "event.customer.segment", "op": "eq", "value": "ELDERLY"}
+    assert compiler.restore_literals(t, when) == when
+    t2 = 'If the memo contains any of these, ignoring case: "bkash koro", hold it.'
+    w2 = {"fact": "event.memo", "op": "contains_any", "value": ["bkash koro"]}
+    assert compiler.restore_literals(t2, w2) == w2
