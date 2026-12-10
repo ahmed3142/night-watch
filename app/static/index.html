@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night Watch</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --deep: #0f0f10; --bg: #141415; --card: #19191b; --raised: #232325;
+    --line: rgba(237, 237, 237, 0.08); --line-2: rgba(237, 237, 237, 0.14);
+    --text: #ededed; --text-2: #a1a1a6; --muted: #85858b;
+    --lamp: #e3a94b; --lamp-ink: #1a1408; --neg: #e5484d; --pos: #4cc38a;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font: 400 14px/20px var(--sans); -webkit-font-smoothing: antialiased; }
+  .num, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  .app { display: grid; grid-template-columns: 256px minmax(0, 1fr); min-height: 100vh; }
+
+  /* sidebar */
+  .side { background: var(--deep); border-right: 1px solid var(--line); padding: 20px 12px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; height: 32px; }
+  .brand-mark { width: 16px; height: 16px; border-radius: 4px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); position: relative; }
+  .brand-mark::after { content: ""; position: absolute; left: 4px; right: 4px; top: 7px; height: 2px; border-radius: 1px; background: var(--lamp); }
+  .brand-name { font-weight: 500; font-size: 16px; }
+  .brand-sub { color: var(--muted); font-size: 12px; padding: 0 8px; margin-top: 4px; }
+  .side-label { color: var(--muted); font-size: 12px; padding: 0 8px; margin: 24px 0 8px; }
+  .nights { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+  .night { all: unset; cursor: pointer; display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 10px; height: 36px; padding: 0 8px; border-radius: 8px; color: var(--text-2); transition: background-color 140ms var(--ease), color 140ms var(--ease); }
+  .night:hover { background: var(--card); color: var(--text); }
+  .night:focus-visible { outline: 2px solid var(--lamp); outline-offset: -2px; }
+  .night[aria-current="true"] { background: var(--raised); color: var(--text); box-shadow: inset 0 1px 0 rgba(255,255,255,0.06); }
+  .night .id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 13px; }
+  .night .count { color: var(--muted); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--pos); }
+  .side-foot { margin-top: auto; padding: 12px 8px 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; display: grid; gap: 4px; }
+
+  /* main */
+  main { padding: 28px 32px 64px; max-width: 1520px; width: 100%; }
+  .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
+  h1 { margin: 0; font-weight: 500; font-size: 28px; line-height: 1.15; font-family: var(--mono); letter-spacing: 0; }
+  .head-sub { color: var(--text-2); margin-top: 8px; }
+  .head-meta { color: var(--muted); font-size: 12px; text-align: right; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+  .stat { padding: 16px 20px; }
+  .stat-label { color: var(--text-2); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .stat-fig { font: 500 28px/1 var(--mono); font-variant-numeric: tabular-nums; margin-top: 12px; }
+  .stat-sub { color: var(--muted); font-size: 12px; margin-top: 8px; }
+
+  .row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 12px; margin-bottom: 12px; }
+  .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 16px 20px 0; }
+  .panel-title { font-weight: 500; font-size: 15px; }
+  .panel-meta { color: var(--muted); font-size: 12px; }
+
+  .tape-wrap { padding: 8px 20px 16px; }
+  .tape { width: 100%; height: 300px; display: block; }
+  .legend { display: flex; gap: 16px; color: var(--text-2); font-size: 12px; padding: 0 20px 16px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .tick-sw { width: 8px; height: 8px; border-radius: 2px; }
+
+  .accounts { padding: 0 8px 8px; margin-top: 12px; }
+  .acct { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px; border-radius: 10px; }
+  .acct + .acct { border-top: 1px solid var(--line); border-radius: 0; }
+  .acct-id { font-family: var(--mono); font-size: 13px; }
+  .acct-bal { text-align: right; font: 500 15px/20px var(--mono); font-variant-numeric: tabular-nums; }
+  .acct-meta { color: var(--muted); font-size: 12px; }
+  .acct-state { color: var(--muted); font-size: 12px; text-align: right; }
+  .acct-state.frozen { color: var(--neg); }
+
+  /* rules: the bright element */
+  .rules { margin-bottom: 12px; }
+  .rule { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; border-top: 1px solid var(--line); }
+  .rule:first-of-type { border-top: 0; }
+  .rule-en { padding: 20px; border-right: 1px solid var(--line); }
+  .rule-id { display: flex; gap: 12px; align-items: center; color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  .rule-id .mono { color: var(--text-2); }
+  .rule-text { font-size: 15px; line-height: 24px; color: var(--text); max-width: 64ch; }
+  .rule-text q { quotes: "\201C" "\201D"; color: var(--lamp); }
+  .rule-tree { padding: 20px; background: #171719; font: 400 13px/22px var(--mono); overflow-x: auto; }
+  .node { padding-left: 16px; border-left: 1px solid var(--line-2); margin-left: 4px; }
+  .grp { color: var(--muted); }
+  .leaf { white-space: nowrap; }
+  .f { color: var(--text); }
+  .f.undef { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line-2); }
+  .op { color: var(--muted); padding: 0 6px; }
+  .v { color: var(--lamp); }
+  .outcome { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line-2); display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; color: var(--text-2); }
+  .pending { color: var(--muted); }
+  .disabled { opacity: 0.5; }
+
+  .dec { display: inline-flex; align-items: center; gap: 8px; }
+  .dec::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--muted); }
+  .dec.APPROVE::before { background: var(--text-2); }
+  .dec.HOLD::before { background: var(--lamp); }
+  .dec.DECLINE::before { background: var(--neg); }
+  .dec.ACK::before { background: transparent; box-shadow: inset 0 0 0 1px var(--muted); }
+
+  /* ledger */
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 400; color: var(--muted); font-size: 12px; padding: 12px 16px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 0 16px; height: 36px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr { transition: background-color 140ms var(--ease); }
+  tbody tr:hover { background: rgba(237, 237, 237, 0.03); }
+  .r { text-align: right; }
+  .c-muted { color: var(--muted); }
+  .c-2 { color: var(--text-2); }
+  .ledger-scroll { overflow-x: auto; padding-bottom: 4px; }
+
+  .empty { padding: 64px 32px; color: var(--text-2); max-width: 44rem; }
+  .empty h2 { font-weight: 500; font-size: 20px; color: var(--text); margin: 0 0 8px; }
+  .empty code { font-family: var(--mono); font-size: 13px; background: var(--raised); border-radius: 6px; padding: 2px 6px; color: var(--text); }
+
+  .enter { animation: rise 360ms var(--ease) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { .enter { animation: none; } }
+
+  @media (max-width: 1080px) {
+    .row { grid-template-columns: 1fr; }
+    .rule { grid-template-columns: 1fr; }
+    .rule-en { border-right: 0; border-bottom: 1px solid var(--line); }
+  }
+  @media (max-width: 760px) {
+    .app { grid-template-columns: 1fr; }
+    .side { position: static; height: auto; }
+    main { padding: 20px 16px 48px; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .head { flex-direction: column; align-items: flex-start; }
+    .head-meta { text-align: left; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Night Watch</span></div>
+    <div class="brand-sub">Byte City Bank risk desk</div>
+    <div class="side-label">Nights</div>
+    <nav class="nights" id="nights" aria-label="Nights"></nav>
+    <div class="side-foot">
+      <span id="health">Checking service</span>
+      <span>Refreshes every 2 s</span>
+    </div>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<script>
+const PLAIN = {
+  SESSION_START: "Session start", SESSION_END: "Session end", RULES_UPDATE: "Rules update",
+  LOGIN: "Login", SIM_SWAP: "SIM swap", DEVICE_CHANGE: "Device change", PASSWORD_RESET: "Password reset",
+  BENEFICIARY_ADD: "Beneficiary add", TRANSFER: "Transfer", MFS_CASHOUT: "MFS cash-out",
+  CARD_TXN: "Card payment", BILL_PAY: "Bill payment", SALARY_CREDIT: "Salary credit",
+  REMITTANCE_IN: "Incoming remittance", ANALYST_VERDICT: "Analyst verdict",
+};
+const OPS = { eq: "=", neq: "≠", gt: ">", gte: "≥", lt: "<", lte: "≤", in: "in", not_in: "not in",
+              contains_any: "contains any of", is_missing: "is missing" };
+const REASON = { ACCOUNT_TAKEOVER: "account takeover", MULE_ACTIVITY: "mule activity",
+  SOCIAL_ENGINEERING_SCAM: "social engineering scam", CARD_TESTING: "card testing",
+  DORMANT_REACTIVATION: "dormant reactivation", NONE: "no fraud reason" };
+const OUT = new Set(["TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY"]);
+
+let state = { list: [], current: null, detail: null, lastKey: "" };
+
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const taka = (n) => (n == null ? "–" : "Tk " + Number(n).toLocaleString("en-US"));
+const hms = (ts) => (ts || "").slice(11, 19);
+const hm = (ts) => (ts || "").slice(11, 16);
+const epoch = (ts) => Date.parse(ts);
+
+function valueHtml(v) {
+  if (Array.isArray(v)) return "[" + v.map(valueHtml).join(", ") + "]";
+  if (typeof v === "string") return `<span class="v">"${esc(v)}"</span>`;
+  return `<span class="v">${esc(JSON.stringify(v))}</span>`;
+}
+
+function treeHtml(c) {
+  if (!c || typeof c !== "object") return `<div class="grp">never</div>`;
+  if ("all" in c || "any" in c) {
+    const k = "all" in c ? "all" : "any";
+    const kids = c[k] || [];
+    const label = k === "all" ? "all of" : "any of";
+    if (!kids.length) return `<div class="grp">${label} nothing (${k === "all" ? "always true" : "never true"})</div>`;
+    return `<div class="grp">${label}</div><div class="node">${kids.map(treeHtml).join("")}</div>`;
+  }
+  if ("not" in c) return `<div class="grp">not</div><div class="node">${treeHtml(c.not)}</div>`;
+  const undef = c.fact === "UNDEFINED";
+  const f = `<span class="f${undef ? " undef" : ""}">${esc(undef ? "undefined fact" : c.fact)}</span>`;
+  const op = `<span class="op">${esc(OPS[c.op] || c.op)}</span>`;
+  return `<div class="leaf">${f}${op}${c.op === "is_missing" ? "" : valueHtml(c.value)}</div>`;
+}
+
+function ruleText(t) {
+  return esc(t).replace(/&quot;([^&]*)&quot;|"([^"]*)"/g, (m, a, b) => `<q>${a ?? b}</q>`);
+}
+
+function rulesHtml(rs) {
+  if (!rs) return "";
+  const rows = (rs.rules || []).map((r) => {
+    const c = r.compiled;
+    const outcome = c
+      ? `<div class="outcome"><span class="dec ${c.decision}">${c.decision.toLowerCase()}</span>
+           <span>${esc(REASON[c.reason] || c.reason)}</span>
+           ${c.freeze ? "<span>freeze account</span>" : ""}
+           <span class="c-muted">${c.stop ? "stops here" : "keeps checking"}</span></div>`
+      : "";
+    const tree = c ? treeHtml(c.when) + outcome
+                   : `<div class="pending">${rs.ready ? "Not compiled" : "Compiling"}</div>`;
+    return `<div class="rule${r.enabled ? "" : " disabled"}">
+      <div class="rule-en">
+        <div class="rule-id"><span class="mono">${esc(r.id)}</span><span>priority ${esc(r.priority)}</span>${r.enabled ? "" : "<span>disabled</span>"}</div>
+        <div class="rule-text">${ruleText(r.text)}</div>
+      </div>
+      <div class="rule-tree">${tree}</div>
+    </div>`;
+  }).join("");
+  return `<section class="card rules">
+    <div class="panel-head" style="padding-bottom:12px;border-bottom:1px solid var(--line)">
+      <span class="panel-title">Live rules, as spoken and as enforced</span>
+      <span class="panel-meta">ruleset <span class="mono">${esc(rs.version)}</span> · from seq ${esc(rs.seq)}</span>
+    </div>
+    ${rows || `<div class="empty" style="padding:20px">This ruleset has no rules, so every payment gets the default</div>`}
+  </section>`;
+}
+
+function tapeSvg(d) {
+  const tl = d.timeline || [];
+  if (!tl.length) return "";
+  const W = 1000, H = 300, padL = 56, padR = 12, top = 16, plotH = 196, tickY = 244;
+  const body = tl.filter((e) => e.type !== "SESSION_START");
+  const span = body.length ? body : tl;
+  const t0 = epoch(span[0].ts) - 30000, t1 = Math.max(epoch(span[span.length - 1].ts) + 30000, t0 + 120000);
+  const x = (ts) => padL + ((epoch(ts) - t0) / (t1 - t0)) * (W - padL - padR);
+  const money = tl.filter((e) => e.balance_after != null);
+  const maxBal = Math.max(1, ...money.map((e) => e.balance_after), ...d.accounts.map((a) => a.available));
+  const y = (b) => top + plotH - (b / maxBal) * plotH;
+  let grid = "";
+  for (let i = 0; i <= 4; i++) {
+    const b = (maxBal / 4) * i, yy = y(b);
+    grid += `<line x1="${padL}" x2="${W - padR}" y1="${yy}" y2="${yy}" stroke="rgba(237,237,237,0.06)"/>
+             <text x="${padL - 8}" y="${yy + 4}" text-anchor="end" fill="#85858b" font-size="11" font-family="Geist Mono, monospace">${Math.round(b / 1000)}k</text>`;
+  }
+  const ids = d.accounts.map((a) => a.account_id);
+  const shades = ["#ededed", "#a1a1a6", "#6b6b70", "#55555a"];
+  let lines = "";
+  ids.forEach((id, i) => {
+    const pts = money.filter((e) => e.account_id === id);
+    if (!pts.length) return;
+    let p = "", prev = null;
+    pts.forEach((e) => {
+      const xx = x(e.ts), yy = y(e.balance_after);
+      p += prev == null ? `M${xx},${yy}` : `H${xx}V${yy}`;
+      prev = yy;
+    });
+    p += `H${W - padR}`;
+    lines += `<path d="${p}" fill="none" stroke="${shades[Math.min(i, 3)]}" stroke-width="${i === 0 ? 1.75 : 1.25}"/>`;
+    const last = pts[pts.length - 1];
+    lines += `<text x="${W - padR}" y="${y(last.balance_after) - 6}" text-anchor="end" fill="${shades[Math.min(i, 3)]}" font-size="11" font-family="Geist Mono, monospace">${esc(id)}</text>`;
+  });
+  const col = { APPROVE: "#a1a1a6", HOLD: "#e3a94b", DECLINE: "#e5484d" };
+  let ticks = `<line x1="${padL}" x2="${W - padR}" y1="${tickY + 14}" y2="${tickY + 14}" stroke="rgba(237,237,237,0.08)"/>`;
+  span.forEach((e) => {
+    const xx = x(e.ts);
+    const isOut = OUT.has(e.type), c = col[e.decision];
+    const h = isOut ? 28 : 10, w = isOut ? 4 : 2;
+    const fill = c && isOut ? c : (e.type in PLAIN && e.decision === "APPROVE" ? "#a1a1a6" : "#55555a");
+    ticks += `<rect x="${xx - w / 2}" y="${tickY + 14 - h}" width="${w}" height="${h}" rx="1" fill="${fill}">
+      <title>seq ${e.seq} · ${PLAIN[e.type] || e.type} · ${e.decision}${e.amount != null ? " · " + taka(e.amount) : ""}</title></rect>`;
+  });
+  const lab = (ts, anchor) => `<text x="${x(ts)}" y="${H - 8}" text-anchor="${anchor}" fill="#85858b" font-size="11" font-family="Geist Mono, monospace">${hm(ts)}</text>`;
+  return `<svg class="tape" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Balances and decisions over the night">
+    ${grid}${lines}${ticks}${lab(span[0].ts, "start")}${lab(span[span.length - 1].ts, "end")}</svg>`;
+}
+
+function stats(d) {
+  const tl = d.timeline || [];
+  const sum = (dec) => tl.filter((e) => OUT.has(e.type) && e.decision === dec).reduce((s, e) => s + (e.amount || 0), 0);
+  const cnt = (dec) => tl.filter((e) => OUT.has(e.type) && e.decision === dec).length;
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  const card = (label, fig, sub, dec) => `<div class="card stat">
+      <div class="stat-label">${dec ? `<span class="dec ${dec}"></span>` : ""}${label}</div>
+      <div class="stat-fig">${fig}</div><div class="stat-sub">${sub}</div></div>`;
+  return `<section class="stats">
+    ${card("Approved", taka(sum("APPROVE")), plural(cnt("APPROVE"), "payment"), "APPROVE")}
+    ${card("Held for analysts", taka(sum("HOLD")), plural(cnt("HOLD"), "payment"), "HOLD")}
+    ${card("Declined", taka(sum("DECLINE")), plural(cnt("DECLINE"), "payment"), "DECLINE")}
+    ${card("Events processed", tl.length, plural(tl.filter((e) => OUT.has(e.type)).length, "payment") + " out")}
+  </section>`;
+}
+
+function accountsHtml(d) {
+  const rows = d.accounts.map((a) => `<div class="acct">
+      <span class="acct-id">${esc(a.account_id)}</span><span class="acct-bal">${taka(a.available)}</span>
+      <span class="acct-meta">${esc(a.customer_id)}</span>
+      <span class="acct-state${a.frozen ? " frozen" : ""}">${a.frozen ? "frozen" : "available"}</span></div>`).join("");
+  const holds = (d.open_holds || []).length;
+  const fraud = (d.confirmed_fraud || []);
+  return `<section class="card">
+    <div class="panel-head"><span class="panel-title">Accounts</span>
+      <span class="panel-meta">${holds} open ${holds === 1 ? "hold" : "holds"}</span></div>
+    <div class="accounts">${rows}</div>
+    ${fraud.length ? `<div class="panel-head" style="padding-bottom:16px"><span class="panel-meta">Confirmed fraud payees</span><span class="mono c-2">${fraud.map(esc).join(", ")}</span></div>` : ""}
+  </section>`;
+}
+
+function ledgerHtml(d) {
+  const rows = [...(d.timeline || [])].reverse().map((e) => `<tr>
+      <td class="mono c-muted">${e.seq}</td><td class="mono c-2">${hms(e.ts)}</td>
+      <td>${esc(PLAIN[e.type] || e.type)}</td><td class="mono c-2">${esc(e.account_id || "")}</td>
+      <td class="r num">${e.amount != null ? taka(e.amount) : ""}</td>
+      <td><span class="dec ${e.decision}">${e.decision.toLowerCase()}</span></td>
+      <td class="c-2">${(e.reason_codes || []).filter((r) => r !== "NONE").map((r) => esc((REASON[r] || r.toLowerCase().replaceAll("_", " ")))).join(", ")}</td>
+      <td class="mono c-muted">${(e.matched_rules || []).map(esc).join(", ")}</td>
+      <td class="r num">${e.balance_after != null ? taka(e.balance_after) : ""}</td></tr>`).join("");
+  return `<section class="card">
+    <div class="panel-head"><span class="panel-title">Ledger</span><span class="panel-meta">newest first</span></div>
+    <div class="ledger-scroll"><table>
+      <thead><tr><th>Seq</th><th>Time</th><th>Event</th><th>Account</th><th class="r">Amount</th>
+        <th>Decision</th><th>Reason</th><th>Rules</th><th class="r">Balance after</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+  </section>`;
+}
+
+function render() {
+  const nav = document.getElementById("nights");
+  nav.innerHTML = state.list.map((s) => `<button class="night" data-id="${esc(s.session_id)}" aria-current="${s.session_id === state.current}">
+      <span class="dot${s.live ? " live" : ""}" title="${s.live ? "in progress" : "ended"}"></span>
+      <span class="id">${esc(s.session_id)}</span><span class="count num">${s.events}</span></button>`).join("")
+    || `<span class="c-muted" style="padding:0 8px;font-size:12px">None yet</span>`;
+  const main = document.getElementById("main");
+  const d = state.detail;
+  if (!d) {
+    main.innerHTML = `<div class="empty enter"><h2>No nights on this service yet</h2>
+      Each night the grader plays appears here with its rules, decisions and balances.
+      To try one, replay the practice night: <code>python tests/replay.py --base-url ${esc(location.origin)}</code></div>`;
+    return;
+  }
+  const rs = d.rulesets[d.rulesets.length - 1];
+  const ended = (d.timeline || []).some((e) => e.type === "SESSION_END");
+  main.innerHTML = `<div class="head">
+      <div><h1>${esc(d.session_id)}</h1>
+        <div class="head-sub">Night of ${esc(d.night[0].slice(0, 10))}, ${hm(d.night[0])} to ${hm(d.night[1])} Dhaka time</div></div>
+      <div class="head-meta">${ended ? "Night ended" : "Night in progress"}<br>${d.rulesets.length} ${d.rulesets.length === 1 ? "ruleset" : "rulesets"} received</div>
+    </div>
+    ${stats(d)}
+    <div class="row">
+      <section class="card"><div class="panel-head"><span class="panel-title">Night tape</span>
+        <span class="panel-meta">balance after each payment, every event below</span></div>
+        <div class="tape-wrap">${tapeSvg(d)}</div>
+        <div class="legend"><span><i class="tick-sw" style="background:#a1a1a6"></i>approved</span>
+          <span><i class="tick-sw" style="background:var(--lamp)"></i>held</span>
+          <span><i class="tick-sw" style="background:var(--neg)"></i>declined</span>
+          <span><i class="tick-sw" style="background:#55555a"></i>other events</span></div>
+      </section>
+      ${accountsHtml(d)}
+    </div>
+    ${rulesHtml(rs)}
+    ${ledgerHtml(d)}`;
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/sessions");
+    state.list = await r.json();
+    document.getElementById("health").textContent = "Service healthy";
+    if (!state.current && state.list.length) state.current = state.list[0].session_id;
+    if (state.current) {
+      const dr = await fetch("/api/sessions/" + encodeURIComponent(state.current));
+      state.detail = dr.ok ? await dr.json() : null;
+    }
+    const key = JSON.stringify([state.list, state.detail]);
+    if (key !== state.lastKey) { state.lastKey = key; render(); }
+  } catch (e) {
+    document.getElementById("health").textContent = "Service unreachable";
+  }
+}
+
+document.getElementById("nights").addEventListener("click", (ev) => {
+  const b = ev.target.closest(".night");
+  if (!b) return;
+  state.current = b.dataset.id;
+  state.lastKey = "";
+  refresh();
+});
+
+refresh().then(() => document.getElementById("main").classList.add("enter"));
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
