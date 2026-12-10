@@ -78,7 +78,14 @@ def _fmt(v: Any) -> str:
 
 
 def _default_compile_fn() -> CompileFn:
-    from app.compiler import compile_ruleset  # imported lazily: needs the OpenAI client
+    try:
+        from app.compiler import compile_ruleset  # imported lazily: needs the OpenAI client
+    except Exception:
+        log.exception("rule compiler unavailable; rulesets fall back to their defaults")
+
+        async def unavailable(raw: dict) -> CompiledRuleset:
+            raise RuntimeError("rule compiler unavailable")
+        return unavailable
     return compile_ruleset
 
 
@@ -109,10 +116,15 @@ class Session:
 
     # ---------------------------------------------------------------- rules
     def _install_ruleset(self, seq: int, raw: dict, fallback: CompiledRuleset) -> None:
-        task = asyncio.get_running_loop().create_task(self._compile_fn(raw))
+        task = asyncio.get_running_loop().create_task(self._compile(raw))
         slot = RulesetSlot(seq=seq, raw=raw, task=task, fallback=fallback)
         task.add_done_callback(lambda t, s=slot: self._on_compiled(s, t))
         self.rulesets.append(slot)
+
+    async def _compile(self, raw: dict) -> CompiledRuleset:
+        # Inside the task, so even a compile_fn that raises before awaiting
+        # lands in _on_compiled instead of failing the request.
+        return await self._compile_fn(raw)
 
     def _on_compiled(self, slot: RulesetSlot, task: asyncio.Task) -> None:
         if slot.compiled is not None or slot.failed:
