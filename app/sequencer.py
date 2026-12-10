@@ -17,7 +17,7 @@ from app.validate import TYPE_FIELDS
 
 log = logging.getLogger("nightwatch.sequencer")
 
-DEADLINE_S = 7.2  # answer well inside the grader's 8 s timeout
+DEADLINE_S = 6.2  # answer inside the grader's 8 s timeout, leaving ~1.8 s for the network
 MAX_GAP_MS = 5000  # §6.2 says 1500 in every night; never let a config push answers past 8 s
 # §6.2: a late copy arrives at least 4 s after its slot was given up. While the night
 # is busy, an event this far behind a later one is surely such a copy; a merely slow
