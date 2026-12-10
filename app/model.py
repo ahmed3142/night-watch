@@ -49,8 +49,9 @@ def parse_date(s) -> datetime:
 
 
 def dhaka_dt(t: int) -> datetime:
-    """Wall-clock time in Dhaka for epoch seconds t."""
-    return datetime.fromtimestamp(t, DHAKA)
+    """Wall-clock time in Dhaka for epoch seconds t. Plain arithmetic, so any
+    timestamp the validator accepts works (fromtimestamp fails near year 1)."""
+    return (datetime(1970, 1, 1) + timedelta(seconds=t + 6 * 3600)).replace(tzinfo=DHAKA)
 
 
 @dataclass(frozen=True)

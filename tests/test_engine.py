@@ -176,3 +176,21 @@ async def test_start_survives_missing_compiler(monkeypatch):
     assert (await run(s, start([rule("H")])))["decision"] == "ACK"
     b = await run(s, transfer(2, ts(23, 1), 100))
     assert b["decision"] == "APPROVE"
+
+
+async def test_malformed_default_still_acks():
+    st = start([rule("H")])
+    st["config"]["rules"]["default"] = "APPROVE"
+    s = Session(st, compile_fn=stub_compiler({"H": (ALWAYS, "HOLD", "CARD_TESTING", False, False)}))
+    assert (await run(s, st))["decision"] == "ACK"
+
+
+async def test_year_one_timestamp_computes_hour():
+    table = {"H": ({"fact": "txn.hour", "op": "eq", "value": 3}, "HOLD", "CARD_TESTING", False, False)}
+    st = start([rule("H")])
+    s = Session(st, compile_fn=stub_compiler(table))
+    await run(s, st)
+    ev = transfer(2, ts(23, 1), 100)
+    ev["ts"] = ev["received_at"] = "0001-01-01T03:00:00+06:00"
+    b = await run(s, ev)
+    assert (b["decision"], b["facts"]) == ("HOLD", {"txn.hour": 3})
